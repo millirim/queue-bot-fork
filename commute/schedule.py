@@ -219,6 +219,8 @@ def get_weather(day):
 
 
 def weather_pad(forecast, start, end, settings):
+    if start >= end:
+        return 0
     padding = [0]
     hour = start.replace(minute=0, second=0, microsecond=0)
     while hour < end:

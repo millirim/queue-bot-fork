@@ -59,6 +59,15 @@ def test_personal_section(tmp_path, monkeypatch):
             await h.text(dp, 1, '100\nДом\nБГУИР')
             assert 'Автобус №100' in h.last(1)[1]
             assert not await db.commute_preferences(2)
+            await h.press(dp, 1, 'cm:mode:1:metro')
+            for button in ('cm:metro:1:1', 'cm:metro:1:1:0', 'cm:metro:1:1:0:2', 'cm:metro:1:1:0:2:8'):
+                assert button in h.buttons(1)
+                await h.press(dp, 1, button)
+            assert 'Малиновка → Фрунзенская' in h.last(1)[1]
+            await h.press(dp, 1, 'cm:walk:1:campus')
+            await h.text(dp, 1, '12')
+            assert 'До корпуса · 12 мин' in h.labels(1)
+            assert not await db.commute_preferences(2)
             await h.press(dp, 1, 'cm:notify')
             now = datetime(2026, 12, 1, 21, tzinfo=MINSK)
             await notify_one(h.bot, db, 1, now)
@@ -74,3 +83,29 @@ def test_personal_section(tmp_path, monkeypatch):
         finally:
             await db.close()
     asyncio.run(scenario())
+
+
+def test_metro_plan_with_transfer_and_weather(monkeypatch):
+    now = datetime(2026, 12, 1, 21, tzinfo=MINSK)
+    lesson = Lesson(datetime(2026, 12, 2, 9, tzinfo=MINSK), 'Предмет', 'ЛР', ('101-1',))
+    monkeypatch.setattr(planner, 'get_schedule', lambda: {})
+    monkeypatch.setattr(planner, 'lessons_tomorrow', lambda *args: [lesson])
+    snow = {lesson.start.replace(hour=h): (71, 100) for h in range(6, 10)}
+    monkeypatch.setattr(planner, 'get_weather', lambda day: snow)
+    route = dict(mode='metro', lines=['1', '2'], origin='Малиновка', stop='Немига')
+    p = planner.Planner(2, {'routes': {'1': route}, 'walk_1': {'home': 7, 'campus': 8}})
+    result, _ = p.make_tomorrow(now)
+    assert 'Переход: «Октябрьская» → «Купаловская»' in result
+    assert 'В метро ≈ 25 мин' in result  # 12 + 3 минуты в пути, 2 + 3 ожидания, 5 переход
+    assert 'Выйти в 07:50' in result
+    assert '+10 мин до посадки, +10 мин после высадки' in result
+    assert 'у корпуса ≈ 08:55' in result
+
+
+def test_metro_weekend_and_direct_route():
+    from commute.metro import estimates
+    route = dict(mode='metro', lines=['1'], origin='Уручье', stop='Малиновка')
+    for day, minutes in [(2, 30), (5, 34)]:
+        lesson = Lesson(datetime(2026, 12, day, 9, tzinfo=MINSK), 'Лекция', '', ())
+        trip = list(estimates(lesson, route, DEFAULTS))[-1]
+        assert (trip.arrive - trip.depart).total_seconds() == minutes * 60

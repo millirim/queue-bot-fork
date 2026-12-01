@@ -3,11 +3,12 @@ import os
 from pathlib import Path
 from datetime import timedelta
 
+from . import metro
 from .schedule import (DEFAULTS, GROUP, SourceError, best_plan, csv_trips, first_lesson_options,
                        get_schedule, get_weather, google_trips, lessons_tomorrow, stable_key)
 from .zippy import published_trips
 
-MODES = {'bus': 'Автобус', 'tram': 'Трамвай', 'trolleybus': 'Троллейбус'}
+MODES = {'bus': 'Автобус', 'tram': 'Трамвай', 'trolleybus': 'Троллейбус', 'metro': 'Метро'}
 HOME_ROW = [('⬅️ Когда выходить', 'home')]
 MENU = [[('📅 Завтра', 'tomorrow')], [('🚍 Маршрут', 'routes'), ('📚 Посещаемость', 'rules:0')],
         [('⚙️ Настройки', 'settings')], [('⬅️ Моё', 'my')]]
@@ -65,6 +66,8 @@ class Planner:
     def trips(self, lesson, route, settings):
         stop, routes = route['stop'], route['lines']
         mode, origin = route['mode'], route['origin']
+        if mode == 'metro':
+            return metro.estimates(lesson, route, settings)
         matches = csv_trips(self.trip_file, lesson.start.date(), stop, routes, mode, origin) if self.trip_file.exists() else []
         if matches:
             return matches
@@ -86,7 +89,6 @@ class Planner:
             reason = 'В расписании нет пар.' if not lessons else 'Все пары отмечены как пропускаемые.'
             return f'📅 Завтра, {target:%d.%m}. Можно остаться дома.\n{reason}', [HOME_ROW]
 
-        settings = self.settings
         weather_issue = ''
         try:
             forecast = get_weather(target)
@@ -120,15 +122,25 @@ class Planner:
             group = ('1' if lesson.building <= 3 else '4') if lesson.building in (1, 2, 3, 4, 5) else manual
             route = self.state.get('routes', {}).get(group)
             if route:
+                settings = self.settings | self.state.get(f'walk_{group}', {})
                 stop, rides = route['stop'], route['lines']
-                lines.append(f"{MODES[route['mode']]}: «{route['origin']}» → «{stop}» · №" + ' или №'.join(rides))
+                lines.append(f"{MODES[route['mode']]}: «{route['origin']}» → «{stop}» · №" + (' → №' if route['mode'] == 'metro' else ' или №').join(rides))
                 try:
                     plan = best_plan(lesson, self.trips(lesson, route, settings), forecast, settings)
                 except (SourceError, OSError, KeyError, TypeError, ValueError):
                     plan = None
                 if plan:
-                    lines.append(f'Выйти в {plan.leave:%H:%M} · №{plan.trip.route} в {plan.trip.depart:%H:%M} · '
-                                 f'у корпуса в {plan.reach:%H:%M} (по расписанию, {plan.trip.source})')
+                    if plan.trip.source == 'интервалы метро':
+                        legs = metro.segments(route)
+                        minutes = int((plan.trip.arrive - plan.trip.depart).total_seconds() // 60)
+                        lines.append(f'Выйти в {plan.leave:%H:%M} · на платформе к {plan.trip.depart:%H:%M}.')
+                        if len(legs) == 2:
+                            lines.append(f'Переход: «{legs[0][2]}» → «{legs[1][1]}».')
+                        lines.append(f'В метро ≈ {minutes} мин с ожиданием · выход на станции ≈ {plan.trip.arrive:%H:%M} · '
+                                     f'у корпуса ≈ {plan.reach:%H:%M}.')
+                    else:
+                        lines.append(f'Выйти в {plan.leave:%H:%M} · №{plan.trip.route} в {plan.trip.depart:%H:%M} · '
+                                     f'у корпуса в {plan.reach:%H:%M} (по расписанию, {plan.trip.source})')
                     if plan.before or plan.after:
                         lines.append(f'Запас по погоде: +{plan.before} мин до посадки, +{plan.after} мин после высадки.')
                 else:

@@ -10,6 +10,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery
 
 from common import btn, esc, feature_allowed, kb, show
+from . import metro
 from .planner import HOME_ROW, LABELS, MENU, MODES, RULES, Planner
 from .schedule import DEFAULTS, MINSK, SourceError, normalize_stop
 
@@ -49,12 +50,39 @@ async def profile(target, db):
 
 def route_menu(p):
     lines = ['🚍 Личные маршруты', 'Выбери корпуса, чтобы задать поездку.']
+    rows = []
     for key, title in BUILDINGS.items():
+        rows.append([(title, 'build:' + key)])
         route = p.state.get('routes', {}).get(key)
         if route:
             lines.append(f"{title}: {MODES[route['mode']]} №{', '.join(route['lines'])}, "
                          f"{route['origin']} → {route['stop']}")
-    return '\n'.join(lines), [[(title, 'build:' + key)] for key, title in BUILDINGS.items()] + [HOME_ROW]
+            walks = p.settings | p.state.get('walk_' + key, {})
+            rows.append([(f"До посадки · {walks['home']} мин", f'walk:{key}:home'),
+                         (f"До корпуса · {walks['campus']} мин", f'walk:{key}:campus')])
+    return '\n'.join(lines), rows + [HOME_ROW]
+
+
+def metro_picker(args):
+    """Короткие индексы станций в callback_data позволяют выбрать маршрут без ввода текста."""
+    building, *path = args
+    if building not in BUILDINGS or len(path) > 4:
+        raise ValueError
+    stations = []
+    for line, index in zip(path[::2], path[1::2]):
+        if line not in metro.STATIONS or not index.isdecimal() or int(index) >= len(metro.STATIONS[line]):
+            raise ValueError
+        stations.append(metro.STATIONS[line][int(index)])
+    if len(stations) == 2:
+        if stations[0] == stations[1]:
+            raise ValueError
+        return dict(mode='metro', lines=list(dict.fromkeys(path[::2])), origin=stations[0], stop=stations[1])
+    prefix = 'metro:' + ':'.join(args)
+    side = 'посадки' if not stations else 'выхода'
+    if len(path) % 2 == 0:
+        return f'Выбери линию {side}', [[(name, f'{prefix}:{line}')] for line, name in metro.NAMES.items()] + [HOME_ROW]
+    choices = [(name, f'{prefix}:{i}') for i, name in enumerate(metro.STATIONS[path[-1]]) if name not in stations]
+    return f'Выбери станцию {side}', [choices[i:i+2] for i in range(0, len(choices), 2)] + [HOME_ROW]
 
 
 @router.callback_query(F.data.startswith('cm:'))
@@ -79,6 +107,19 @@ async def callback(cb, state, db):
         elif action == 'build' and len(args) == 1 and args[0] in BUILDINGS:
             result = (BUILDINGS[args[0]] + ' · Выбери транспорт',
                       [[(label, f'mode:{args[0]}:{mode}')] for mode, label in MODES.items()] + [HOME_ROW])
+        elif (action == 'mode' and len(args) == 2 and args[1] == 'metro') or (action == 'metro' and args):
+            path = args[:1] if action == 'mode' else args
+            selection = metro_picker(path)
+            if isinstance(selection, dict):
+                await db.set_commute_preference(chat, 'routes/' + path[0], selection)
+                p.state.setdefault('routes', {})[path[0]] = selection
+                result = route_menu(p)
+            else:
+                result = selection
+        elif action == 'walk' and len(args) == 2 and args[0] in BUILDINGS and args[1] in ('home', 'campus'):
+            await state.set_state(Input.value)
+            await state.set_data({'setting': args[1], 'walk_group': args[0]})
+            result = (LABELS[args[1]] + ' · Введи число минут пешком от 0 до 60.', [HOME_ROW])
         elif action == 'mode' and len(args) == 2 and args[0] in BUILDINGS and args[1] in MODES:
             await state.set_state(Input.value)
             await state.set_data({'building': args[0], 'mode': args[1]})
@@ -136,9 +177,15 @@ async def entered(msg, state, db):
                 value = int(text)
                 if not 0 <= value <= 60:
                     raise ValueError
-            key = 'settings/' + field
-            p.settings[field] = value
-            result = p.settings_menu()
+            if 'walk_group' in data:
+                section = 'walk_' + data['walk_group']
+                key = section + '/' + field
+                p.state.setdefault(section, {})[field] = value
+                result = route_menu(p)
+            else:
+                key = 'settings/' + field
+                p.settings[field] = value
+                result = p.settings_menu()
         else:
             numbers, origin, stop = [part.strip() for part in text.splitlines()]
             lines = list(dict.fromkeys(n.strip().lower() for n in numbers.split(',')))
