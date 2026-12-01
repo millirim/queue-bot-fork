@@ -7,6 +7,7 @@ from aiogram.enums import ParseMode
 
 import admin
 import bottom
+from commute import telegram as commute
 import config
 import handlers
 import logsink
@@ -52,10 +53,12 @@ async def main() -> None:
     # Панель админа первой: в handlers последними стоят запасные обработчики, которые ловят всё подряд.
     dp.include_router(bottom.router)  # самым первым: нажатие нижней кнопки не должно попасть в ввод текста
     dp.include_router(admin.router)
+    dp.include_router(commute.router)
     dp.include_router(handlers.router)
 
     await sync_menus(bot, db)  # команды и кнопка «Панель» — по ролям и по тому, кому открыта веб-панель
 
+    reminders = asyncio.create_task(commute.reminders(bot, db))
     try:
         update_watcher = asyncio.create_task(updater.deliver_results(bot))  # итог обновления по кнопке — админу в чат
         site = await web.start(db, bot)  # веб-панель в том же процессе: та же база и те же уведомления
@@ -65,6 +68,8 @@ async def main() -> None:
         await dp.start_polling(bot)
     finally:
         log.info("Бот остановлен")
+        reminders.cancel()
+        await asyncio.gather(reminders, return_exceptions=True)
         flusher.cancel()
         collector.cancel()
         replicator.cancel()

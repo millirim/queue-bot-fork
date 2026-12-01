@@ -361,7 +361,10 @@ async def show_my(target: Message | CallbackQuery, db: Database, student: Studen
         text += "\nПредметов пока нет."
     if not student.subgroup:
         text += "\n\n<i>Подгруппа не указана — место в подгруппе не считается.</i>"
-    await show(target, text, kb(*rows_of(buttons), [btn("ℹ️ Как это работает", "help")], [MENU_BTN]))
+    rows = rows_of(buttons)
+    if await feature_allowed(db, "commute", chat_id, student):
+        rows.append([btn("🚍 Когда выходить", "cm:home")])
+    await show(target, text, kb(*rows, [btn("ℹ️ Как это работает", "help")], [MENU_BTN]))
 
 
 @router.callback_query(F.data.in_({"my", "profile"}))

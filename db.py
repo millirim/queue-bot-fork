@@ -1,3 +1,4 @@
+import json
 import hashlib
 import logging
 import os
@@ -39,6 +40,13 @@ CREATE TABLE IF NOT EXISTS students (
 );
 
 -- Заявки «этот аккаунт Telegram — вот этот человек из списка».
+CREATE TABLE IF NOT EXISTS commute_preferences (
+    chat_id INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (chat_id, key)
+);
+
 CREATE TABLE IF NOT EXISTS requests (
     chat_id    INTEGER PRIMARY KEY,
     username   TEXT,
@@ -471,6 +479,25 @@ class Database:
         cur = await self.conn.execute(sql, args)
         await self.conn.commit()
         return cur.rowcount
+
+    async def commute_preferences(self, chat_id):
+        rows = await self._all("SELECT key, value FROM commute_preferences WHERE chat_id = ?", (chat_id,))
+        result = {}
+        for row in rows:
+            section, sep, field = row["key"].partition("/")
+            if sep:
+                result.setdefault(section, {})[field] = json.loads(row["value"])
+            else:
+                result[section] = json.loads(row["value"])
+        return result
+
+    async def set_commute_preference(self, chat_id, key, value):
+        await self._write("INSERT OR REPLACE INTO commute_preferences VALUES (?, ?, ?)",
+                          (chat_id, key, json.dumps(value, ensure_ascii=False)))
+
+    async def commute_subscribers(self):
+        rows = await self._all("SELECT chat_id FROM commute_preferences WHERE key = 'notify' AND value = 'true'")
+        return [row["chat_id"] for row in rows]
 
     # --- список группы ---
     async def students(self, active: bool = True) -> list[Student]:

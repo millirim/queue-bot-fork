@@ -91,6 +91,7 @@ class Harness:
         import admin
         import bottom
         import handlers
+        from commute import telegram as commute
         dp = Dispatcher()
         dp["db"] = db
         from common import ActivityMiddleware
@@ -98,10 +99,11 @@ class Harness:
         import metrics
         dp.update.outer_middleware(metrics.BotMetricsMiddleware(db))
         db.on_swap_ended = lambda kind, swap, who: handlers.swap_ended(self.bot, db, kind, swap, who)
-        for router in (bottom.router, admin.router, handlers.router):
+        for router in (bottom.router, admin.router, commute.router, handlers.router):
             router._parent_router = None  # роутер можно подключить только к одному диспетчеру, а сценариев несколько
         dp.include_router(bottom.router)
         dp.include_router(admin.router)  # как в main.py: сначала панель, запасные обработчики — в самом конце
+        dp.include_router(commute.router)
         dp.include_router(handlers.router)
         return dp
 
