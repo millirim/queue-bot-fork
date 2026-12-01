@@ -24,7 +24,14 @@ SETTING_ICONS = {'home': '🚶', 'campus': '🏫', 'boarding': '🚋', 'arrival'
 class Planner:
     def __init__(self, subgroup, state):
         self.subgroup = subgroup
-        self.state = state
+        self.state = dict(state)
+        routes = dict(state.get('routes', {}))
+        for group, route in list(routes.items()):
+            if route['mode'] == 'metro':
+                for target in metro.CAMPUS_STATIONS:
+                    if target == group or target not in routes:
+                        routes[target] = metro.campus_route(target, route['lines'][0], route['origin'])
+        self.state['routes'] = routes
         self.settings = DEFAULTS | state.get('settings', {})
         self.trip_file = Path(os.getenv('COMMUTE_TRIPS_FILE', 'trips.csv'))
         self.google_key = os.getenv('GOOGLE_ROUTES_KEY')

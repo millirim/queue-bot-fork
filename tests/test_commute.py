@@ -39,6 +39,7 @@ def test_bus_trip_in_correct_direction():
 def test_personal_section(tmp_path, monkeypatch):
     monkeypatch.setattr(planner, 'get_schedule', lambda: {})
     monkeypatch.setattr(planner, 'lessons_tomorrow', lambda data, today, subgroup: [])
+    monkeypatch.setattr('commute.telegram.stop_sequences', lambda mode, routes: {'100': [['Дом', 'БГУИР']]})
     async def scenario():
         db = Database(str(tmp_path / 'test.db'))
         await db.connect()
@@ -56,14 +57,18 @@ def test_personal_section(tmp_path, monkeypatch):
             await h.press(dp, 1, 'cm:routes')
             await h.press(dp, 1, 'cm:build:1')
             await h.press(dp, 1, 'cm:mode:1:bus')
-            await h.text(dp, 1, '100\nДом\nБГУИР')
+            await h.text(dp, 1, '100')
+            for label in ('Дом', 'БГУИР'):
+                button = h.buttons(1)[h.labels(1).index(label)]
+                await h.press(dp, 1, button)
             assert 'Автобус №100' in h.last(1)[1]
             assert not await db.commute_preferences(2)
             await h.press(dp, 1, 'cm:mode:1:metro')
-            for button in ('cm:metro:1:1', 'cm:metro:1:1:0', 'cm:metro:1:1:0:2', 'cm:metro:1:1:0:2:8'):
+            for button in ('cm:metro:1:1', 'cm:metro:1:1:0'):
                 assert button in h.buttons(1)
                 await h.press(dp, 1, button)
-            assert 'Малиновка → Фрунзенская' in h.last(1)[1]
+            assert 'Малиновка → Академия наук' in h.last(1)[1]
+            assert 'Малиновка → Площадь Якуба Коласа' in h.last(1)[1]
             await h.press(dp, 1, 'cm:walk:1:campus')
             await h.text(dp, 1, '12')
             assert 'До корпуса · 12 мин' in h.labels(1)
@@ -92,12 +97,12 @@ def test_metro_plan_with_transfer_and_weather(monkeypatch):
     monkeypatch.setattr(planner, 'lessons_tomorrow', lambda *args: [lesson])
     snow = {lesson.start.replace(hour=h): (71, 100) for h in range(6, 10)}
     monkeypatch.setattr(planner, 'get_weather', lambda day: snow)
-    route = dict(mode='metro', lines=['1', '2'], origin='Малиновка', stop='Немига')
+    route = dict(mode='metro', lines=['2'], origin='Немига', stop='Каменная горка')
     p = planner.Planner(2, {'routes': {'1': route}, 'walk_1': {'home': 7, 'campus': 8}})
     result, _ = p.make_tomorrow(now)
-    assert 'Переход: «Октябрьская» → «Купаловская»' in result
-    assert 'В метро ≈ 25 мин' in result  # 12 + 3 минуты в пути, 2 + 3 ожидания, 5 переход
-    assert 'Выйти в 07:50' in result
+    assert 'Переход: «Купаловская» → «Октябрьская»' in result
+    assert 'В метро ≈ 19 мин' in result  # 3 + 6 минут в пути, 3 + 2 ожидания, 5 переход
+    assert 'Выйти в 07:56' in result
     assert '+10 мин до посадки, +10 мин после высадки' in result
     assert 'у корпуса ≈ 08:55' in result
 

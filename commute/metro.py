@@ -45,6 +45,14 @@ HEADWAYS = {
 }
 
 
+CAMPUS_STATIONS = {'1': 'Академия наук', '4': 'Площадь Якуба Коласа'}
+
+
+def campus_route(building, line, origin):
+    return dict(mode='metro', lines=[line] if line == '1' else [line, '1'],
+                origin=origin, stop=CAMPUS_STATIONS[building])
+
+
 def segments(route):
     first, last = route['lines'][0], route['lines'][-1]
     if first == last:

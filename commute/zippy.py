@@ -29,16 +29,16 @@ class RouteStops(HTMLParser):
     def handle_endtag(self, tag):
         if tag == 'a' and self.current:
             (direction, stop_id), parts = self.current
-            self.directions.setdefault(direction, []).append((normalize_stop(''.join(parts)), stop_id))
+            self.directions.setdefault(direction, []).append((' '.join(''.join(parts).split()), stop_id))
             self.current = None
 
     def destinations(self, origin, stop):
         for direction, stops in self.directions.items():
             boarded = False
             for name, stop_id in stops:
-                if boarded and name == normalize_stop(stop):
+                if boarded and normalize_stop(name) == normalize_stop(stop):
                     yield direction, stop_id
-                if name == normalize_stop(origin):
+                if normalize_stop(name) == normalize_stop(origin):
                     boarded = True
 
 
@@ -119,16 +119,33 @@ def timed_trip(html, day, route, stop, arrival, origin):
     return None
 
 
+def route_stops(mode, route, load=fetch_page):
+    slug = route.lower().translate(str.maketrans({'а': 'a', 'б': 'b', 'в': 'v', 'д': 'd',
+                                                 'к': 'k', 'с': 's', 'т': 't', 'э': 'e'}))
+    url = f'https://zippybus.com/by/minsk/{mode}/{quote(slug)}'
+    stops = RouteStops(url)
+    stops.feed(load(url))
+    if not stops.directions:
+        raise SourceError('Остановки маршрута не найдены')
+    return url, stops
+
+
+def stop_sequences(mode, routes):
+    directions = {}
+    for route in routes:
+        _, stops = route_stops(mode, route)
+        directions[route] = [[name for name, _ in seq] for seq in stops.directions.values()]
+    return directions
+
+
 def published_trips(lesson, stop, routes, settings, mode, origin, load=fetch_page):
     day = lesson.start.date()
     deadline = lesson.start - timedelta(minutes=settings['arrival'] + settings['campus'])
     cutoffs = {deadline - timedelta(minutes=extra) for extra in (0, settings['rain'], settings['snow'])}
     trips, issues = {}, []
     for route in routes:
-        route_url = f'https://zippybus.com/by/minsk/{mode}/{quote(route)}'
         try:
-            stops = RouteStops(route_url)
-            stops.feed(load(route_url))
+            route_url, stops = route_stops(mode, route, load)
             for direction, stop_id in stops.destinations(origin, stop):
                 prefix = f'{route_url}/{direction}'
                 links = ScheduleLinks(prefix, stop_id, day.isoweekday())

@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import re
+import secrets
 from datetime import datetime, timedelta
 
 from aiogram import F, Router
@@ -10,6 +11,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery
 
 from common import btn, esc, feature_allowed, kb, show
+from .zippy import stop_sequences
 from . import metro
 from .planner import HOME_ROW, LABELS, MENU, MODES, RULES, Planner
 from .schedule import DEFAULTS, MINSK, SourceError, normalize_stop
@@ -66,23 +68,80 @@ def route_menu(p):
 def metro_picker(args):
     """Короткие индексы станций в callback_data позволяют выбрать маршрут без ввода текста."""
     building, *path = args
-    if building not in BUILDINGS or len(path) > 4:
+    if building not in BUILDINGS or len(path) > 2:
         raise ValueError
-    stations = []
-    for line, index in zip(path[::2], path[1::2]):
-        if line not in metro.STATIONS or not index.isdecimal() or int(index) >= len(metro.STATIONS[line]):
-            raise ValueError
-        stations.append(metro.STATIONS[line][int(index)])
-    if len(stations) == 2:
-        if stations[0] == stations[1]:
-            raise ValueError
-        return dict(mode='metro', lines=list(dict.fromkeys(path[::2])), origin=stations[0], stop=stations[1])
     prefix = 'metro:' + ':'.join(args)
-    side = 'посадки' if not stations else 'выхода'
-    if len(path) % 2 == 0:
-        return f'Выбери линию {side}', [[(name, f'{prefix}:{line}')] for line, name in metro.NAMES.items()] + [HOME_ROW]
-    choices = [(name, f'{prefix}:{i}') for i, name in enumerate(metro.STATIONS[path[-1]]) if name not in stations]
-    return f'Выбери станцию {side}', [choices[i:i+2] for i in range(0, len(choices), 2)] + [HOME_ROW]
+    destination = metro.CAMPUS_STATIONS[building]
+    if not path:
+        return f'Выход: «{destination}». Выбери линию посадки.', [
+            [(name, f'{prefix}:{line}')] for line, name in metro.NAMES.items()] + [HOME_ROW]
+    line = path[0]
+    stations = metro.STATIONS[line]
+    if len(path) == 2:
+        if not path[1].isdigit() or int(path[1]) >= len(stations):
+            raise ValueError
+        return metro.campus_route(building, line, stations[int(path[1])])
+    choices = [(name, f'{prefix}:{i}') for i, name in enumerate(stations)]
+    return f'Выбери станцию посадки. Выход: «{destination}».', [choices[i:i+2] for i in range(0, len(choices), 2)] + [HOME_ROW]
+
+
+def stop_options(data):
+    origin = data.get('origin')
+    options = {}
+    for route, directions in data['directions'].items():
+        for stops in directions:
+            boarded = False
+            for i, stop in enumerate(stops):
+                if (origin is None and i < len(stops) - 1) or (boarded and stop != origin):
+                    options.setdefault(stop, set()).add(route)
+                if stop == origin:
+                    boarded = True
+    campus = ('академиянаук', 'хмельницкого') if data['building'] == '1' else ('якубаколаса', 'берестянская')
+    return sorted(options.items(), key=lambda item: (
+        not (origin and any(word in normalize_stop(item[0]) for word in campus)), item[0].casefold()))
+
+
+def stop_page(data, page):
+    options = stop_options(data)
+    start = page * 10
+    if not 0 <= start < len(options):
+        raise ValueError
+    token = data['token']
+    rows = [[(stop, f'stop:{token}:pick:{i}')] for i, (stop, _) in enumerate(options[start:start+10], start)]
+    nav = [(label, f'stop:{token}:page:{n}') for n, label in ((page-1, '⬅️'), (page+1, '➡️'))
+           if 0 <= n*10 < len(options)]
+    prompt = 'Выбери остановку выхода у корпуса' if data.get('origin') else 'Выбери остановку посадки'
+    return prompt, rows + ([nav] if nav else []) + [HOME_ROW]
+
+
+@router.callback_query(F.data.startswith('cm:stop:'))
+async def pick_stop(cb, state, db):
+    await cb.answer()
+    p = await profile(cb, db)
+    if not p:
+        return
+    data = await state.get_data()
+    args = cb.data.split(':')[2:]
+    if len(args) != 3 or data.get('token') != args[0] or not args[2].isdigit():
+        await screen(cb, 'Открой «Маршрут» и выбери остановки заново.', [HOME_ROW])
+        return
+    action, index = args[1], int(args[2])
+    if action == 'page' and index * 10 < len(stop_options(data)):
+        result = stop_page(data, index)
+    elif action == 'pick' and index < len(stop_options(data)):
+        stop, lines = stop_options(data)[index]
+        if 'origin' not in data:
+            data.update(origin=stop, token=secrets.token_hex(4))
+            await state.set_data(data)
+            result = stop_page(data, 0)
+        else:
+            route = dict(origin=data['origin'], stop=stop, lines=sorted(lines), mode=data['mode'])
+            await db.set_commute_preference(cb.from_user.id, 'routes/' + data['building'], route)
+            await state.clear()
+            result = route_menu(await profile(cb, db))
+    else:
+        result = ('Кнопка устарела.', [HOME_ROW])
+    await screen(cb, *result)
 
 
 @router.callback_query(F.data.startswith('cm:'))
@@ -112,8 +171,7 @@ async def callback(cb, state, db):
             selection = metro_picker(path)
             if isinstance(selection, dict):
                 await db.set_commute_preference(chat, 'routes/' + path[0], selection)
-                p.state.setdefault('routes', {})[path[0]] = selection
-                result = route_menu(p)
+                result = route_menu(await profile(cb, db))
             else:
                 result = selection
         elif action == 'walk' and len(args) == 2 and args[0] in BUILDINGS and args[1] in ('home', 'campus'):
@@ -123,8 +181,8 @@ async def callback(cb, state, db):
         elif action == 'mode' and len(args) == 2 and args[0] in BUILDINGS and args[1] in MODES:
             await state.set_state(Input.value)
             await state.set_data({'building': args[0], 'mode': args[1]})
-            result = ('Введи три строки: номера маршрутов через запятую, остановку посадки и остановку выхода. '
-                      'Названия возьми из расписания Минска. Например:\n3, 6\nПоликлиника №18\nБерестянская', [HOME_ROW])
+            result = ('Введи номер маршрута или несколько номеров через запятую. '
+                      'Затем выбери остановки из расписания. Например: 3, 6.', [HOME_ROW])
         elif action == 'settings':
             result = p.settings_menu()
         elif action == 'notify':
@@ -187,16 +245,32 @@ async def entered(msg, state, db):
                 p.settings[field] = value
                 result = p.settings_menu()
         else:
-            numbers, origin, stop = [part.strip() for part in text.splitlines()]
-            lines = list(dict.fromkeys(n.strip().lower() for n in numbers.split(',')))
-            if (len(lines) > 5 or not all(re.fullmatch(r'[0-9]{1,4}[а-яa-z]?', n) for n in lines)
-                    or not all(normalize_stop(s) and len(s) <= 100 for s in (origin, stop))
-                    or normalize_stop(origin) == normalize_stop(stop)):
+            fields = [field.strip() for field in text.splitlines()]
+            if len(fields) not in (1, 3):
                 raise ValueError
-            key = 'routes/' + data['building']
-            value = dict(lines=lines, origin=origin, stop=stop, mode=data['mode'])
-            p.state.setdefault('routes', {})[data['building']] = value
-            result = route_menu(p)
+            lines = list(dict.fromkeys(n.strip().lower() for n in fields[0].split(',')))
+            if len(lines) > 5 or not all(re.fullmatch(r'[0-9]{1,4}[а-яa-z]?', n) for n in lines):
+                raise ValueError
+            if len(fields) == 3:  # Совместимость с ручным вводом и локальным CSV.
+                origin, stop = fields[1:]
+                if (not all(normalize_stop(s) and len(s) <= 100 for s in fields[1:])
+                        or normalize_stop(origin) == normalize_stop(stop)):
+                    raise ValueError
+                key = 'routes/' + data['building']
+                value = dict(origin=origin, stop=stop, lines=lines, mode=data['mode'])
+                p.state['routes'][data['building']] = value
+                result = route_menu(p)
+            else:
+                try:
+                    directions = await asyncio.to_thread(stop_sequences, data['mode'], lines)
+                except SourceError:
+                    await screen(msg, 'Не удалось загрузить остановки. Проверь номера и попробуй ещё раз.', [HOME_ROW])
+                    return
+                data.update(directions=directions, token=secrets.token_hex(4))
+                data.pop('origin', None)
+                await state.set_data(data)
+                await screen(msg, *stop_page(data, 0))
+                return
     except ValueError:
         await screen(msg, 'Проверь формат и попробуй ещё раз.', [HOME_ROW])
         return
