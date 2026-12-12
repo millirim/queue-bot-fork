@@ -148,8 +148,9 @@ def test_progress_edit_writes_journal_and_notifies(tmp_path):
             journal = await db.journal()
             assert journal[0].text.endswith("· веб") and "0 → 1" in journal[0].text
             assert any(m[0] == STUDENT and "исправлены" in m[1] for m in h.session.sent), "человеку пришло уведомление"
+            await db.change_done(people['Админов'], subject.id, 1)
             own = await client.post(f"/api/progress/{subject.id}/{people['Админов']}", json={"delta": -1}, headers=H)
-            assert own.status in (400, 403), "себе −1 напрямую нельзя"
+            assert own.status == 200, "админ исправляет себе −1 напрямую"
             r = await client.post(f"/api/progress/{subject.id}/{ivan}", json={"delta": 5}, headers=H)
             assert r.status == 400, "только ±1"
         finally:
@@ -488,3 +489,45 @@ def test_ui_files_are_revalidated_not_cached_blindly(tmp_path, monkeypatch):
         finally:
             await client.close(); await db.close()
     asyncio.run(scenario())
+
+
+def test_staff_direct_minus_and_role_checks(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, 'WEB_ROLES', {'admin', 'starosta', 'user'})
+
+    async def scenario():
+        db, h, client, people = await setup(tmp_path)
+        try:
+            subject = (await db.subjects())[0]
+            for chat, name in ((OWNER, 'Админов'), (STAROSTA, 'Старостина')):
+                sid = people[name]
+                await login(client, db, chat)
+                await db.change_done(sid, subject.id, 1)
+                q = await (await client.get(f'/api/queue/{subject.id}')).json()
+                assert q['me']['direct_minus']
+                r = await client.post(f'/api/queue/{subject.id}/minus', json={}, headers=H)
+                assert r.status == 200
+                assert (await r.json())['me']['done'] == 0
+                assert not await db.pending_minus()
+                assert any(name in row.actor_name and '1 → 0' in row.text for row in await db.journal())
+            # Права перепроверяются для уже открытой страницы после снятия роли.
+            sid = people['Старостина']
+            await db.change_done(sid, subject.id, 1)
+            await db.set_role(sid, 'user')
+            r = await client.post(f'/api/queue/{subject.id}/minus', json={}, headers=H)
+            assert r.status == 400  # студенту нужна причина заявки
+            assert (await db.get_row(subject.id, sid))[1].done == 1
+            assert (await client.post(f'/api/progress/{subject.id}/{sid}', json={'delta': -1}, headers=H)).status == 403
+            r = await client.post(f'/api/queue/{subject.id}/minus', json={'reason': 'Ошибочная отметка'}, headers=H)
+            assert r.status == 200
+            assert (await db.get_row(subject.id, sid))[1].done == 1
+            assert len(await db.pending_minus()) == 1
+            # Просмотр глазами студента не даёт админское прямое уменьшение.
+            await login(client, db, OWNER)
+            await db.change_done(people['Админов'], subject.id, 1)
+            r = await client.post(f'/api/queue/{subject.id}/minus', json={}, headers={**H, 'X-View-As': 'user'})
+            assert r.status == 400
+            assert (await db.get_row(subject.id, people['Админов']))[1].done == 1
+        finally:
+            await client.close()
+            await db.close()
+    run(scenario())

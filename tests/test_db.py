@@ -105,7 +105,7 @@ def test_live_queue(tmp_path):
     run(go())
 
 
-def test_lot_cannot_be_rerolled_by_any_clicks(tmp_path, monkeypatch):
+def test_priority_survives_clicks_undo_decrement_and_midnight(tmp_path, monkeypatch):
     import db as dbmod
     from datetime import datetime, timedelta
     clock = [datetime(2026, 10, 28, 10, 0)]
@@ -118,7 +118,7 @@ def test_lot_cannot_be_rerolled_by_any_clicks(tmp_path, monkeypatch):
         bd = await subject_id(db, "БД")
 
         async def lot():
-            return (await db.get_row(bd, sid))[1].lot
+            return (await db.get_row(bd, sid))[1].want_rank
 
         await db.set_want(sid, bd, True)
         first = await lot()
@@ -129,19 +129,19 @@ def test_lot_cannot_be_rerolled_by_any_clicks(tmp_path, monkeypatch):
         assert await db.mark_done(sid, bd) == 1
         assert await db.undo_done(sid, bd) == 0  # «Сдал» и сразу «Отменить»
         row = (await db.get_row(bd, sid))[1]
-        assert row.wants and row.lot == first  # всё как было, жребий тот же
+        assert row.wants and row.want_rank == first  # всё как было, жребий тот же
 
         await db.mark_done(sid, bd)
         await db.set_want(sid, bd, True)
-        second = await lot()  # следующая работа — свой жребий
+        second = await lot()  # следующая работа — новый приоритет в конце
         assert second is not None and second != first
         await db.change_done(sid, bd, -1)  # староста вернул −1 — для этой работы снова тот же первый жребий
         await db.set_want(sid, bd, True)
         assert await lot() == first
 
-        clock[0] += timedelta(days=1)  # полночь прошла — у всех новый жребий
+        clock[0] += timedelta(days=1)  # полночь прошла — приоритет сохраняется
         new_day = await lot()
-        assert new_day is not None and new_day != first
+        assert new_day == first
         assert await lot() == new_day  # и в новый день он тоже не меняется от нажатий
         await db.close()
     run(go())
@@ -208,7 +208,7 @@ def test_lot_column_added_to_existing_db_without_data_loss(tmp_path):
         assert [s.name for s in await db.students()] == ["Иванов Иван"]
         assert (await db.student_by_chat(5)).name == "Иванов Иван"
         row = (await db.get_row(1, 1))[1]
-        assert row.done == 2 and row.wants and row.lot is not None  # жребий выдан уже поднятой руке
+        assert row.done == 2 and row.wants and row.want_rank is not None  # прежний порядок сохранён для поднятой руки
         assert [s.name for s in await db.subjects()] == ["БД"]  # предметы не пересеяны
         await db.close()
     run(go())

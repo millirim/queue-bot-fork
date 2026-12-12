@@ -363,6 +363,7 @@ async def queue_json(db: Database, v: Viewer, subject) -> dict:
         until = await db.undo_until(me_id, subject.id)
         me.update(undo_until=iso(until), can_want=not me["wants"] and me["done"] < subject.total,
                   can_done=me["done"] < subject.total, can_minus=me["done"] > 0 and until is None,
+                  direct_minus=v.at_least("starosta"),
                   swap=await my_swap(db, subject, me_id, me["done"]))
         if not await feature_ok(db, v, "swap") and me["swap"]["state"] is None:
             me["swap"] = {"state": None, "incoming": [], "blocked": "функция выключена для твоей роли"}
@@ -432,6 +433,12 @@ async def api_ask_minus(request: web.Request) -> web.Response:
     v = await need_student(request)
     db = db_of(request)
     subject = await load_subject(db, request)
+    if v.at_least("starosta"):
+        done = await db.change_done(v.student.id, subject.id, -1)
+        if done is None:
+            raise Fail("Уменьшать нечего")
+        await journal(db, v, f"сданные {v.student.name} · {subject.name}: {done + 1} → {done}")
+        return web.json_response(await queue_json(db, v, subject))
     reason = " ".join(str((await body(request)).get("reason", "")).split())
     if not 3 <= len(reason) <= 300:
         raise Fail("Напиши причину — от 3 до 300 символов")
@@ -704,8 +711,6 @@ async def api_progress(request: web.Request) -> web.Response:
         delta = data["delta"]
         if delta not in (1, -1):
             raise Fail("Можно только ±1")
-        if s.chat_id == v.chat_id and delta < 0:
-            raise Fail("Себе «−1» — только через заявку («Попросить −1» в очереди)", 403)
         if (done := await db.change_done(s.id, subject.id, delta)) is None:
             raise Fail("Менять некуда")
         await journal(db, v, f"сданные {s.name} · {subject.name}: {done - delta} → {done}")
