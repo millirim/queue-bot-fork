@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import logging
 import os
@@ -26,6 +27,15 @@ UNDO_SECONDS = 60  # сколько можно отменить своё «Сд�
 LOG_KEEP = 5000    # сколько последних серверных логов хранить
 
 SCHEMA = """
+-- Приоритет на каждом достигнутом числе сданных; два исходных порядка сохраняют старую очередь.
+CREATE TABLE IF NOT EXISTS queue_priority (
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+    done INTEGER NOT NULL,
+    plain_rank INTEGER NOT NULL,
+    want_rank INTEGER NOT NULL,
+    PRIMARY KEY (student_id, subject_id, done)
+);
 -- Список группы. Аккаунт Telegram привязывается к человеку из списка после подтверждения.
 -- Создатели задаются в CREATOR_IDS (раньше ADMIN_IDS) и могут не быть в списке.
 CREATE TABLE IF NOT EXISTS students (
@@ -110,6 +120,22 @@ CREATE TABLE IF NOT EXISTS progress (
     undo_want  TEXT,                        -- отметка «хочу сдать», которую вернёт отмена
     PRIMARY KEY (student_id, subject_id)
 );
+
+-- Счётчик и его приоритет меняются одним атомарным оператором SQLite.
+CREATE TRIGGER IF NOT EXISTS progress_priority_up AFTER UPDATE OF done ON progress
+WHEN NEW.done > OLD.done
+BEGIN
+    INSERT OR REPLACE INTO queue_priority (student_id, subject_id, done, plain_rank, want_rank)
+    SELECT NEW.student_id, NEW.subject_id, NEW.done, n + 1, n + 1 FROM
+    (SELECT COALESCE(MAX(MAX(plain_rank, want_rank)), 0) AS n FROM queue_priority WHERE subject_id = NEW.subject_id);
+END;
+CREATE TRIGGER IF NOT EXISTS progress_priority_down AFTER UPDATE OF done ON progress
+WHEN NEW.done < OLD.done
+BEGIN
+    INSERT OR IGNORE INTO queue_priority (student_id, subject_id, done, plain_rank, want_rank)
+    SELECT NEW.student_id, NEW.subject_id, NEW.done, n + 1, n + 1 FROM
+    (SELECT COALESCE(MAX(MAX(plain_rank, want_rank)), 0) AS n FROM queue_priority WHERE subject_id = NEW.subject_id);
+END;
 
 -- Журнал действий старост и админов.
 CREATE TABLE IF NOT EXISTS audit (
@@ -390,6 +416,7 @@ class Database:
         # kind — 'used' (кто-то сдал или поправили счётчик) или 'cancelled' (человека убрали из группы). Ставит main.py.
         self.on_swap_ended = None
         self._touched: dict[tuple[int, str], float] = {}
+        self._progress_lock = asyncio.Lock()
 
     async def connect(self) -> None:
         folder = os.path.dirname(self.path)
@@ -405,6 +432,7 @@ class Database:
         await self.conn.commit()
         await self._add_new_columns()
         await self._seed_subjects()
+        await self._migrate_queue_priority()
         WEB_OVERRIDE.clear()
         WEB_OVERRIDE.update({r: v for (f, r), v in (await self.feature_flags()).items() if f == "web"})
 
@@ -884,19 +912,61 @@ class Database:
         await self._write("DELETE FROM subjects WHERE id = ?", (subject_id,))
 
     # --- очередь ---
+    async def _migrate_queue_priority(self) -> None:
+        """Зафиксировать прежний порядок один раз, до применения активных обменов."""
+        if await self._one("SELECT 1 FROM meta WHERE key = 'queue-priority-v1'"):
+            return
+        for subject in await self.subjects():
+            await self._ensure_queue_priority(subject.id)
+        await self._write("INSERT INTO meta (key, value) VALUES ('queue-priority-v1', 'done')")
+
+    async def _ensure_queue_priority(self, subject_id: int) -> None:
+        rows = await self._all(
+            "SELECT s.id, s.name, COALESCE(p.done, 0) AS done FROM students s "
+            "LEFT JOIN progress p ON p.student_id = s.id AND p.subject_id = ? "
+            "LEFT JOIN queue_priority q ON q.student_id = s.id AND q.subject_id = ? "
+            "AND q.done = COALESCE(p.done, 0) WHERE q.student_id IS NULL",
+            (subject_id, subject_id),
+        )
+        if not rows:
+            return
+        # Для уже существующих желающих используем ровно их прежний жребий.
+        lots = await self._lots(subject_id, [(r['id'], r['done']) for r in rows])
+        plain = sorted(rows, key=lambda r: (r['name'].casefold(), r['id']))
+        wanting = sorted(rows, key=lambda r: (lots[r['id']], r['name'].casefold(), r['id']))
+        want_at = {r['id']: i for i, r in enumerate(wanting, 1)}
+        maximum = (await self._one(
+            "SELECT COALESCE(MAX(MAX(plain_rank, want_rank)), 0) AS n FROM queue_priority WHERE subject_id = ?",
+            (subject_id,),
+        ))['n']
+        await self.conn.executemany(
+            "INSERT OR IGNORE INTO queue_priority (student_id, subject_id, done, plain_rank, want_rank) VALUES (?, ?, ?, ?, ?)",
+            [(r['id'], subject_id, r['done'], maximum + i, maximum + want_at[r['id']])
+             for i, r in enumerate(plain, 1)],
+        )
+        await self.conn.commit()
+
     async def queue(self, subject_id: int) -> list[Row]:
         """Вся группа по предмету в порядке очереди (ranking.order)."""
+        async with self._progress_lock:
+            return await self._queue(subject_id)
+
+    async def _queue(self, subject_id: int) -> list[Row]:
+        await self._ensure_queue_priority(subject_id)
         rows = await self._all(
-            "SELECT s.id, s.name, s.chat_id, s.subgroup, COALESCE(p.done, 0) AS done, p.want_since FROM students s "
-            "LEFT JOIN progress p ON p.student_id = s.id AND p.subject_id = ? WHERE s.active = 1",
-            (subject_id,),
+            "SELECT s.id, s.name, s.chat_id, s.subgroup, COALESCE(p.done, 0) AS done, p.want_since, "
+            "q.plain_rank, q.want_rank FROM students s "
+            "LEFT JOIN progress p ON p.student_id = s.id AND p.subject_id = ? "
+            "JOIN queue_priority q ON q.student_id = s.id AND q.subject_id = ? "
+            "AND q.done = COALESCE(p.done, 0) WHERE s.active = 1",
+            (subject_id, subject_id),
         )
-        lots = await self._lots(subject_id, [(r["id"], r["done"]) for r in rows if r["want_since"]])
         swaps = await self._all("SELECT from_id, to_id FROM swaps WHERE subject_id = ? AND status = 'active' ORDER BY id",
                                 (subject_id,))
         return apply_swaps(order([
-            Row(r["id"], r["name"], r["done"], r["want_since"] is not None, lots.get(r["id"]),
-                r["chat_id"] is not None, r["subgroup"])
+            Row(r["id"], r["name"], r["done"], r["want_since"] is not None, None,
+                r["chat_id"] is not None, r["subgroup"],
+                plain_rank=r['plain_rank'], want_rank=r['want_rank'])
             for r in rows
         ]), [(w["from_id"], w["to_id"]) for w in swaps])
 
@@ -952,11 +1022,16 @@ class Database:
             )
 
     async def change_done(self, student_id: int, subject_id: int, delta: int) -> int | None:
+        async with self._progress_lock:
+            return await self._change_done(student_id, subject_id, delta)
+
+    async def _change_done(self, student_id: int, subject_id: int, delta: int) -> int | None:
         """Меняет число сданных на delta (в пределах 0..всего работ) — так правят староста и админ, а «−1»
         по одобренной заявке. +1 снимает отметку «хочу сдать». Возвращает новое число или None."""
         subject = await self.get_subject(subject_id)
         if subject is None:
             return None
+        await self._ensure_queue_priority(subject_id)
         await self._ensure_progress(student_id, subject_id)
         changed = await self._write(
             "UPDATE progress SET done = done + ?, want_since = CASE WHEN ? > 0 THEN NULL ELSE want_since END, "
@@ -966,17 +1041,22 @@ class Database:
         )
         if not changed:
             return None
-        await self._end_swaps(student_id, subject_id)
-        return (await self._one(
+        done = (await self._one(
             "SELECT done FROM progress WHERE student_id = ? AND subject_id = ?", (student_id, subject_id)
         ))["done"]
+        await self._end_swaps(student_id, subject_id)
+        return done
 
     async def mark_done(self, student_id: int, subject_id: int) -> int | None:
+        async with self._progress_lock:
+            return await self._mark_done(student_id, subject_id)
+
+    async def _mark_done(self, student_id: int, subject_id: int) -> int | None:
         """«Сдал» самого человека: +1, отметка «хочу сдать» снимается, минуту можно отменить."""
         progress = await self._one(
             "SELECT want_since FROM progress WHERE student_id = ? AND subject_id = ?", (student_id, subject_id)
         )
-        done = await self.change_done(student_id, subject_id, 1)
+        done = await self._change_done(student_id, subject_id, 1)
         if done is not None:
             until = (local_now() + timedelta(seconds=UNDO_SECONDS)).isoformat(timespec="seconds")
             await self._write(
@@ -993,7 +1073,11 @@ class Database:
         return until if until and until > local_now() else None
 
     async def undo_done(self, student_id: int, subject_id: int) -> int | None:
-        """Отменяет своё «Сдал», если не прошла минута: всё как было, жребий тот же. None — поздно."""
+        async with self._progress_lock:
+            return await self._undo_done(student_id, subject_id)
+
+    async def _undo_done(self, student_id: int, subject_id: int) -> int | None:
+        """Отменяет своё «Сдал», если не прошла минута: всё как было, приоритет тот же. None — поздно."""
         if not await self.undo_until(student_id, subject_id):
             return None
         await self._write(

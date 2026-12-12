@@ -5,7 +5,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 import config
-from admin import close_notices, notify_minus, notify_reviewers
+from admin import close_notices, journal_add, need_staff, notify_minus, notify_reviewers
 from common import (
     MENU_BTN, bottom_for, btn, esc, feature_allowed, poll_markup, poll_text, is_creator, is_staff, kb, panel_name, queue_text, refresh_wait, rows_of, set_commands, send, set_subgroup_view, short_name,
     show, staff_kind, subgroup_buttons, subgroup_view, updated_at, web_allowed, web_role,
@@ -37,8 +37,8 @@ HELP = (
     "По каждому предмету есть <b>живая очередь</b> — в ней всегда вся группа. "
     "Открываешь её прямо на паре и смотришь, кто следующий.\n\n"
     f"{RULES}\n\n"
-    "Сколько у тебя сдано, отмечаешь сам — честно. Уменьшить — только через старосту: "
-    "иначе можно было бы «−1» и пролезть вперёд.\n\n"
+    "Сколько у тебя сдано, отмечаешь сам — честно. Студент уменьшает через заявку старосте, чтобы нельзя было пролезть вперёд. "
+    "Староста и админ могут исправить себе сами, с записью в журнал.\n\n"
     "<b>Команды</b>\n"
     "/start — главное меню\n"
     "/my — моё: сданные и место в очереди\n"
@@ -202,7 +202,7 @@ async def show_queue(target: Message | CallbackQuery, db: Database, student: Stu
         if until := await db.undo_until(student.id, subject.id):
             row.append(btn(f"↩️ Отменить «Сдал» (до {until:%H:%M:%S})", f"su:{subject.id}"))
         elif me.done > 0:
-            row.append(btn("🙏 Попросить −1", f"sm:{subject.id}"))
+            row.append(btn("−1 сданная" if is_staff(target.from_user.id, student) else "🙏 Попросить −1", f"sm:{subject.id}"))
         if row:
             buttons.append(row)
     swap_note = ""
@@ -274,7 +274,7 @@ async def cb_done(cb: CallbackQuery, db: Database):
 
 @router.callback_query(F.data.regexp(r"^su:\d+$"))
 async def cb_undo(cb: CallbackQuery, db: Database):
-    """Отмена своего «Сдал» в течение минуты: всё как было, жребий тот же."""
+    """Отмена своего «Сдал» в течение минуты: всё как было, приоритет тот же."""
     if not (student := await require_student(cb, db)):
         return
     subject_id = int(cb.data[3:])
@@ -293,6 +293,18 @@ async def cb_ask_minus(cb: CallbackQuery, state: FSMContext, db: Database):
     found = subject and await db.get_row(subject.id, student.id)
     if not found or found[1].done == 0:
         await cb.answer("Уменьшать нечего", show_alert=True)
+        return
+    if is_staff(cb.from_user.id, student):
+        if not (staff := await need_staff(cb, db)):
+            return
+        done = await db.change_done(student.id, subject.id, -1)
+        if done is None:
+            await cb.answer("Уменьшать нечего", show_alert=True)
+            return
+        await journal_add(db, staff, f"сданные {student.name} · {subject.name}: {done + 1} → {done}")
+        await state.clear()
+        await cb.answer(f"Теперь сдано: {done}")
+        await show_queue(cb, db, student, subject.id, ack=False)
         return
     await state.set_state(MinusForm.reason)
     await state.update_data(subject_id=subject.id)

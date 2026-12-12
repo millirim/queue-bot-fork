@@ -94,7 +94,8 @@ async function queuePage(el, sid, token) {
     if (!me.undo_until && !me.wants && me.can_done && me.can_want) {
       extra.push({ label: "Сдал без очереди", ic: "check", onClick: () => run(`/api/queue/${s.id}/done`) });
     }
-    if (me.can_minus && !me.undo_until) extra.push({ label: "Попросить −1", ic: "minus", onClick: () => askMinus(s, me) });
+    if (me.can_minus && !me.undo_until) extra.push({ label: me.direct_minus ? "−1 сданная" : "Попросить −1", ic: "minus",
+      onClick: () => me.direct_minus ? run(`/api/queue/${s.id}/minus`) : askMinus(s, me) });
     if (featureOn("swap") && !w.state && !w.blocked && !(w.incoming || []).length) extra.push({ label: "Поменяться местами", ic: "swap", onClick: () => pickSwap(s) });
     if (w.blocked) extra.push({ label: "Обмен недоступен", hint: w.blocked, disabled: true });
 
@@ -223,7 +224,6 @@ export async function openPerson(id, onChange) {
   const post = async (path, b) => changed(await api(`/api/people/${p.id}/${path}`, { method: "POST", body: b || {} }));
 
   const draw = () => {
-    const meId = state.me.student && state.me.student.id;
     const tgText = p.linked ? (p.username ? `@${p.username}` : `ID ${p.chat_id}`) : "не в боте";
     const head = h("div", { class: "person-head" },
       h("div", { class: "person-name" }, nick(p.name, p), onlineDot(p)),
@@ -233,7 +233,7 @@ export async function openPerson(id, onChange) {
       const minus = button("", { kind: "sm", ic: "minus", title: "−1" });
       const plus = button("", { kind: "sm", ic: "plus", title: "+1" });
       const want = button("", { kind: "sm" + (x.wants ? " on" : ""), ic: "hand", title: x.wants ? "Снять «сдаю»" : "Отметить «сдаю»" });
-      minus.disabled = x.done <= 0 || meId === p.id;
+      minus.disabled = x.done <= 0;
       plus.disabled = x.done >= x.total;
       const edit = async (b) => { await api(`/api/progress/${x.id}/${p.id}`, { method: "POST", body: b }); await changed(await api(`/api/people/${p.id}`)); };
       action(minus, () => edit({ delta: -1 }));

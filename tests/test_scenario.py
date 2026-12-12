@@ -221,15 +221,17 @@ async def scenario(tmp_path):
     check({900, 7} <= {e[0] for e in session.edits if "Заявка на −1" in e[2] and "одобрена" in e[2] and e[3] is None},
           "у остальных проверяющих кнопки пропали")
 
-    # Староста не решает свою заявку и не ставит себе −1 напрямую
+    # Староста исправляет себе −1 без заявки, оба входа пишут журнал.
     bud = ids["Буров"]
     await press(dp, 900, f"aqd:{bd}:{bud}:1")
-    await press(dp, 7, f"sm:{bd}"); await text(dp, 7, "Себе хочу минус")
-    own = next(m.id for m in await db.pending_minus() if m.student.id == bud)
-    await press(dp, 7, f"mr:ok:{own}"); check("Свою заявку" in session.alerts[-1], "свою заявку решить нельзя")
-    await press(dp, 7, f"aqd:{bd}:{bud}:-1"); check("только через заявку" in session.alerts[-1], "себе −1 напрямую нельзя")
-    await press(dp, 900, "ar"); check(f"mr:ok:{own}:l" in buttons(900), "заявки на −1 видны в «Заявках»")
-    await press(dp, 900, f"mr:no:{own}:l"); check("отклонили" in last(7)[1], "отклонение — человеку ответ")
+    before_done = (await db.get_row(bd, bud))[1].done
+    await press(dp, 7, f"sm:{bd}")
+    check((await db.get_row(bd, bud))[1].done == before_done - 1, "староста ставит себе −1 из очереди")
+    check(not await db.pending_minus(), "себе не нужна заявка")
+    await press(dp, 900, f"aqd:{bd}:{bud}:1")
+    await press(dp, 7, f"aqd:{bd}:{bud}:-1")
+    check((await db.get_row(bd, bud))[1].done == before_done - 1, "староста ставит себе −1 из панели")
+    check(any("Буров" in x.actor_name and "сданные" in x.text for x in await db.journal()), "самостоятельное −1 записано в журнал")
 
     # ===== «Моё» вместо «Мои сданные» и «Профиль» =====
     await text(dp, 1, "/start"); await text(dp, 1, "🏠 На главную")

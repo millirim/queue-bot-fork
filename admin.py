@@ -716,9 +716,6 @@ async def cb_progress_change(cb: CallbackQuery, db: Database):
         return
     _, subject_id, student_id, delta, *p = cb.data.split(":")
     subject, s = await db.get_subject(int(subject_id)), await db.get_student(int(student_id))
-    if s and s.chat_id == cb.from_user.id and int(delta) < 0:
-        await cb.answer("Себе «−1» — только через заявку («🙏 Попросить −1» в очереди)", show_alert=True)
-        return
     done = await db.change_done(s.id, subject.id, int(delta)) if subject and s else None
     if done is None:
         await cb.answer("Менять некуда", show_alert=True)
