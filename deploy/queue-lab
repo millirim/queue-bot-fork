@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Устанавливается отдельно от queue-bot. Запуск только из проверенного снимка.
+set -euo pipefail
+base=/opt/queue-bot-lab
+python="$base/venv/bin/python"
+unit=queue-lab.service
+socket=/run/queue-lab/lab.sock
+request() {
+    local endpoint=$1
+    shift
+    curl -q -fsS --noproxy '*' --max-time 15 --unix-socket "$socket" "http://localhost/$endpoint" "$@"
+}
+run() {
+    systemd-run --quiet --collect --working-directory="$base/src" \
+        -p DynamicUser=yes -p PrivateNetwork=yes -p PrivateTmp=yes -p ProtectHome=yes \
+        -p ProtectSystem=strict -p NoNewPrivileges=yes -p PrivateDevices=yes \
+        -p 'InaccessiblePaths=-/opt/queue-bot -/etc/queue-bot -/var/lib/queue-bot' \
+        -p MemoryMax=512M -p CPUQuota=100% -p TasksMax=64 -p UMask=0077 \
+        --setenv=PYTHON_DOTENV_DISABLED=1 "$@"
+}
+case "${1:-}" in
+    start)
+        if ! systemctl is-active -q "$unit"; then
+            run --unit="$unit" -p RuntimeDirectory=queue-lab -p RuntimeDirectoryMode=0700 \
+                -p RestrictAddressFamilies=AF_UNIX "$python" -B tools/lab/server.py
+        fi
+        for i in {1..100}; do
+            if [[ -S $socket ]] && request status 2>/dev/null; then echo; exit 0; fi
+            sleep 0.2
+        done
+        echo 'Полигон не ответил. Проверь journalctl -u queue-lab' >&2
+        exit 1 ;;
+    stop)
+        if systemctl is-active -q "$unit"; then systemctl stop "$unit"; fi ;;
+    status)
+        if systemctl is-active -q "$unit"; then request status; echo; else echo inactive; fi ;;
+    text|press)
+        [[ $# == 3 ]] || { echo "queue-lab $1 ID 'данные'" >&2; exit 2; }
+        request "$1" --data-urlencode "who=$2" --data-urlencode "value=$3" ;;
+    test)
+        shift
+        run --wait --pipe --unit=queue-lab-tests -p RuntimeMaxSec=15min \
+            "$python" -B -m pytest -p no:cacheprovider -q "$@" ;;
+    *) echo "sudo queue-lab start|stop|status|test [tests/...]|text ID '/start'|press ID 'menu'"; exit 2 ;;
+esac

@@ -70,3 +70,10 @@ def test_every_games_file_is_documented():
     for path in (ROOT / "games").glob("*.py"):
         if path.name != "__init__.py" and path.name != "__main__.py":
             assert f"games/{path.name}" in games_doc or f"`{path.name}`" in games_doc, f"games/{path.name} нет в таблице docs/GAMES.md"
+
+
+def test_no_placeholder_files():
+    """Файл из одного многоточия проходит py_compile, но уничтожает реализацию."""
+    files = [*ROOT.glob("*.py"), *ROOT.glob("tests/test_*.py"), *ROOT.glob("docs/*.md")]
+    missing = [p.name for p in files if p.read_text(encoding="utf-8").strip() in {"", "...", "…"}]
+    assert not missing, f"Вместо кода или документации остались заглушки: {missing}"
