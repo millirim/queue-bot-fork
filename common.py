@@ -345,7 +345,7 @@ def queue_text(subject: Subject, rows: list[Row], me: int | None = None, subgrou
         if section(r) != current:
             current = section(r)
             text += f"\n{current}\n"
-        mark = (" 🔁" if r.swapped else "") + (" 👈 <i>это ты</i>" if r.student_id == me else "")
+        mark = esc(r.effect[1]) + (" 🔁" if r.swapped else "") + (" 👈 <i>это ты</i>" if r.student_id == me else "")
         done = f" — {r.done}/{subject.total}" if r.in_bot or r.done else ""
         star = f" {FULL}" if is_full(r.done, subject.total) else ""   # сдал всё по предмету
         text += f"{i}. {esc(short_name(r.name))}{star}{done}{mark}\n"

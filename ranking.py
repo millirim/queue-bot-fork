@@ -51,12 +51,14 @@ class Row:
     swapped: bool = False  # стоит на чужом месте по обмену (apply_swaps)
     plain_rank: int | None = None
     want_rank: int | None = None
+    effect: tuple[int, str] = (0, '')
 
 
 def order(rows: list[Row]) -> list[Row]:
     return sorted(rows, key=lambda r: (
         not r.wants,
         not r.wants and not r.in_bot,
+        -r.effect[0],
         r.done,
         (r.want_rank if r.want_rank is not None else (r.lot or 0)) if r.wants
         else (r.plain_rank if r.plain_rank is not None else 0),
@@ -81,3 +83,33 @@ def apply_swaps(rows: list[Row], pairs: list[tuple[int, int]]) -> list[Row]:
         rows[i], rows[j] = replace(rb, swapped=True), replace(ra, swapped=True)
         at[a], at[b] = j, i
     return rows
+
+
+def tag_effect(tags, scope, person, today):
+    score, marks = 0, []
+    for tag in tags.values():
+        if scope not in tag["scopes"] or (tag["until"] and tag["until"] < today):
+            continue
+        if person in tag["assigned"].get(scope, []) or person in tag["assigned"].get("*", []):
+            score += tag["points"]
+            if tag["public"]:
+                marks.append(tag["icon"])
+    return score, "".join(marks)
+
+
+def custom_order(queue, people, effects):
+    """Сначала сумма, затем порядок добавления. Ручные места занимают слоты до обменов."""
+    entries = queue["entries"]
+    active = [p for p in entries if p in people and not entries[p].get("done")]
+    active.sort(key=lambda p: -entries[p]["score"] - effects[p][0])
+    fixed = sorted((entries[p]["place"], p) for p in active if entries[p].get("place"))
+    free = [p for p in active if not entries[p].get("place")]
+    for place, person in fixed:
+        free.insert(place - 1, person)
+    for pair in queue["swaps"].values():
+        a, b = pair["a"], pair["b"]
+        if pair["status"] == "active" and a in free and b in free:
+            i, j = free.index(a), free.index(b)
+            free[i], free[j] = b, a
+    finished = sorted((e["done"], p) for p, e in entries.items() if p in people and e.get("done"))
+    return free, [p for _, p in finished]

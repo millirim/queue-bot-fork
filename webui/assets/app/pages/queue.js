@@ -4,6 +4,7 @@ import { h, fill, icon, state, store, api, can, isStudent, featureOn, every, bus
 import { button, sheet, confirm, toast, action, moreButton, segmented, pageHead, empty, skeleton, progress, row, field, label } from "../ui.js";
 
 export async function page(el, params, token) {
+  if (params[0] === "custom") return customPage(el, token, params[1]);
   if (params[0]) return queuePage(el, params[0], token);
   return homePage(el, token);
 }
@@ -54,6 +55,7 @@ async function homePage(el, token) {
     });
     fill(el,
       pageHead("Очереди"),
+      button("Особые очереди и обмены", { ic: "queue", href: "#/queue/custom" }),
       notices.length ? h("div", { class: "stack-sm" }, notices) : null,
       rows.length ? h("div", { class: "list card" }, rows) : h("div", { class: "card" }, empty("Предметов пока нет", can("admin") ? "Добавь их в «Система → Предметы»." : null)));
   };
@@ -168,7 +170,7 @@ async function queuePage(el, sid, token) {
     const sub = [r.subgroup ? `${r.subgroup} п.` : null, r.swapped ? "обмен" : null].filter(Boolean).join(" · ");
     const kids = [
       h("span", { class: "q-place", text: place }),
-      h("span", { class: "q-name" }, nick(shortName(r.name), r), onlineDot(r), r.me ? h("span", { class: "you", text: "ты" }) : null),
+      h("span", { class: "q-name" }, nick(shortName(r.name), r), r.marks || "", onlineDot(r), r.me ? h("span", { class: "you", text: "ты" }) : null),
       sub ? h("span", { class: "q-sub", text: sub }) : null,
       h("span", { class: "q-done" }, h("span", { class: "num", text: `${r.done}/${data.subject.total}` })),
     ];
@@ -209,6 +211,9 @@ async function queuePage(el, sid, token) {
     fill(el,
       pageHead(s.name, { back: { href: "#/queue", label: "Очереди" }, actions: [filters, swapsAdmin] }),
       meCard(),
+      can("starosta") && featureOn("force_swap") ? button("Обмен без согласия", {
+        ic: "swap", href: "#/queue/custom/" + sid,
+      }) : null,
       shown.length ? h("div", { class: "q card" }, blocks) : h("div", { class: "card" }, empty(data.rows.length ? "В подгруппе никого" : "Список пуст")));
   };
   draw();
@@ -278,4 +283,35 @@ export async function openPerson(id, onChange) {
   const done = sheet({ body, cls: "person-sheet" });
   try { await load(); draw(); } catch (e) { fill(body, h("div", { class: "notice bad" }, icon("alert"), h("span", { text: e.message }))); }
   return done;
+}
+
+async function customPage(el, token, subject) {
+  let request = 0;
+  async function draw(code = "home", value) {
+    const seq = ++request;
+    const data = await api("/api/custom", { method: "POST", body: { code, value } });
+    if (token !== state.route || seq !== request) return;
+    const controls = data.buttons.map((b) => button(b.label, {
+      kind: b.code.endsWith("~done") || b.code.endsWith("~new") ? "primary" : "",
+      onClick: async () => {
+        if (!b.prompt) return draw(b.code);
+        const input = h("input", { class: "input", maxlength: 60 });
+        await sheet({
+          title: b.label, body: field(b.prompt, input),
+          actions: [
+            { label: "Отмена", value: false },
+            { label: "Сохранить", kind: "primary", onClick: async () => {
+              await draw(b.code, input.value);
+              return true;
+            } },
+          ],
+        });
+      },
+    }));
+    fill(el, pageHead(data.title, { back: { href: "#/queue", label: "Очереди" } }),
+      data.lines.length ? h("div", { class: "card" }, data.lines.map((line) =>
+        h("div", { class: "row", text: line }))) : null,
+      h("div", { class: "stack-sm" }, controls));
+  }
+  await draw(subject ? "subject.s" + subject : "home");
 }

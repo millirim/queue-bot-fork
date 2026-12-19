@@ -352,7 +352,7 @@ async def queue_json(db: Database, v: Viewer, subject) -> dict:
     for place, r in enumerate(rows, 1):
         who = people.get(r.student_id)
         item = {"place": place, "id": r.student_id, "name": r.name, "done": r.done, "wants": r.wants,
-                "in_bot": r.in_bot, "subgroup": r.subgroup, "me": r.student_id == me_id, "swapped": r.swapped,
+                "in_bot": r.in_bot, "subgroup": r.subgroup, "me": r.student_id == me_id, "swapped": r.swapped, "marks": r.effect[1],
                 "role": who.role if who and who.linked else "user", "creator": bool(who and who.linked and is_creator(who.chat_id))}
         if seen is not None and who and who.linked:
             item["online"] = seen.get(who.chat_id, {}).get("online", False)
@@ -394,6 +394,17 @@ async def my_swap(db: Database, subject, student_id: int, done: int) -> dict:
 async def api_subjects(request: web.Request) -> web.Response:
     await need(request)
     return web.json_response([subject_json(s) for s in await db_of(request).subjects()])
+
+
+async def api_custom(request: web.Request) -> web.Response:
+    import custom
+    v = await need(request)
+    data = await body(request)
+    try:
+        return web.json_response(await custom.screen(db_of(request), bot_of(request), v.chat_id,
+                                                     data.get("code", "home"), data.get("value"), v.view))
+    except custom.Invalid as exc:
+        raise Fail(str(exc), 403) from exc
 
 
 async def api_queue(request: web.Request) -> web.Response:
@@ -1469,6 +1480,7 @@ def make_app(db: Database, bot: Bot) -> web.Application:
     r.add_get("/api/ping", api_ping)
     r.add_post("/api/login", api_login)
     r.add_post("/api/logout", api_logout)
+    r.add_post("/api/custom", api_custom)
     r.add_get("/api/me", api_me)
     r.add_get("/api/overview", api_overview)
     r.add_get("/api/games/status", api_games_status)

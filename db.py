@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import secrets
@@ -15,7 +16,7 @@ import aiosqlite
 import config
 from metrics import M
 from features import FEATURES, WEB_OVERRIDE, ROLES as ROLES_FOR_FEATURES
-from ranking import Row, apply_swaps, draw_lot, order
+from ranking import Row, apply_swaps, draw_lot, order, tag_effect
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +98,12 @@ CREATE TABLE IF NOT EXISTS subjects (
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+
+-- Единый снимок настроек и списков одной учебной группы.
+CREATE TABLE IF NOT EXISTS custom_state (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    payload TEXT NOT NULL
 );
 
 -- Серверные логи (logsink.py): всё, что бот пишет через logging. Хранятся последние 5000 строк.
@@ -417,6 +424,7 @@ class Database:
         self.on_swap_ended = None
         self._touched: dict[tuple[int, str], float] = {}
         self._progress_lock = asyncio.Lock()
+        self.custom_lock = asyncio.Lock()
 
     async def connect(self) -> None:
         folder = os.path.dirname(self.path)
@@ -686,6 +694,21 @@ class Database:
             return f"обмен на работе №{done + 1} уже был — следующий можно после «Сдал»"
         return None
 
+    async def custom_state(self):
+        row = await self._one("SELECT payload FROM custom_state WHERE id=1")
+        return json.loads(row["payload"]) if row else {"queues": {}, "tags": {}, "next": 1}
+
+    async def save_custom(self, state):
+        await self._write("INSERT OR REPLACE INTO custom_state VALUES (1, ?)",
+                          (json.dumps(state, ensure_ascii=False),))
+
+    async def force_swap(self, a, b, subject_id):
+        async with self._progress_lock:
+            proposal = await self.propose_swap(a, b, subject_id)
+            if isinstance(proposal, str):
+                return proposal
+            return await self._accept_swap(proposal, b)
+
     async def propose_swap(self, from_id: int, to_id: int, subject_id: int) -> int | str:
         """Предложение обмена. Возвращает id или текст, почему нельзя. Прежнее моё предложение по предмету заменяется."""
         if from_id == to_id:
@@ -704,6 +727,10 @@ class Database:
         return cur.lastrowid
 
     async def accept_swap(self, swap_id: int, student_id: int) -> Swap | str:
+        async with self._progress_lock:
+            return await self._accept_swap(swap_id, student_id)
+
+    async def _accept_swap(self, swap_id: int, student_id: int) -> Swap | str:
         """Согласие. Возвращает действующий обмен или текст отказа (лимит проверяется заново у обоих)."""
         swap = await self.get_swap(swap_id)
         if swap is None or swap.status != "pending":
@@ -730,6 +757,10 @@ class Database:
         return await self.get_swap(swap_id)
 
     async def end_swap(self, swap_id: int, status: str) -> Swap | None:
+        async with self._progress_lock:
+            return await self._cancel_swap(swap_id, status)
+
+    async def _cancel_swap(self, swap_id: int, status: str) -> Swap | None:
         """Отмена ('cancelled'), отказ ('declined'). Лимит не тратится: тратит только обмен, закончившийся «Сдал»."""
         assert status in ("cancelled", "declined")
         swap = await self.get_swap(swap_id)
@@ -963,10 +994,13 @@ class Database:
         )
         swaps = await self._all("SELECT from_id, to_id FROM swaps WHERE subject_id = ? AND status = 'active' ORDER BY id",
                                 (subject_id,))
+        tags = (await self.custom_state())["tags"]
+        today = local_now().date().isoformat()
         return apply_swaps(order([
             Row(r["id"], r["name"], r["done"], r["want_since"] is not None, None,
                 r["chat_id"] is not None, r["subgroup"],
-                plain_rank=r['plain_rank'], want_rank=r['want_rank'])
+                plain_rank=r['plain_rank'], want_rank=r['want_rank'],
+                effect=tag_effect(tags, f's{subject_id}', str(r['id']), today))
             for r in rows
         ]), [(w["from_id"], w["to_id"]) for w in swaps])
 

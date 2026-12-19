@@ -27,6 +27,7 @@ async def main_menu(db: Database, chat_id: int, student: Student | None) -> Inli
     rows = rows_of(subjects) + [[btn("👤 Моё", "my")]]
     if web_allowed(web_role(chat_id, student), chat_id):
         rows[-1].append(btn("🌐 Веб-панель", "aw"))
+    rows.append([btn("📋 Особые очереди", "cq:home")])
     if is_staff(chat_id, student):
         rows.append([btn(f"🛠 {panel_name(staff_kind(chat_id, student))}", "adm")])
     return kb(*rows)
@@ -209,6 +210,8 @@ async def show_queue(target: Message | CallbackQuery, db: Database, student: Stu
     if me:
         swap_note, swap_buttons = await swap_block(db, subject, student, me, await feature_allowed(db, "swap", student.chat_id, student))
         buttons += swap_buttons
+    if is_staff(student.chat_id, student) and await feature_allowed(db, "force_swap", student.chat_id, student):
+        buttons.append([btn("🔁 Обмен без согласия", f"cq:subject.s{subject.id}")])
     view = subgroup_view(target.from_user.id)
     if filters := subgroup_buttons(rows, view, f"sf:{subject.id}"):
         buttons.append(filters)
@@ -546,6 +549,44 @@ async def cb_poll_vote(cb: CallbackQuery, db: Database):
     await show(cb, poll_text(poll, await db.poll_counts(poll.id), members, mine), poll_markup(poll, mine), ack=result == "ok")
     if result == "ok":
         await cb.answer("Голос принят")
+
+
+class CustomForm(StatesGroup):
+    value = State()
+
+
+async def custom_page(target, state, db, code, value=None):
+    import custom
+    try:
+        page = await custom.screen(db, target.bot, target.from_user.id, code, value)
+    except custom.Invalid as error:
+        if isinstance(target, CallbackQuery):
+            await target.answer(str(error), show_alert=True)
+        else:
+            await target.answer(esc(str(error)) + " · /cancel")
+        return
+    await state.clear()
+    if page.get("prompt"):
+        await state.set_state(CustomForm.value)
+        await state.update_data(code=code)
+    text = f"<b>{esc(page['title'])}</b>\n\n" + esc("\n".join(page["lines"]))
+    buttons = [[btn(b["label"], "cq:" + b["code"])] for b in page["buttons"]]
+    await show(target, text, kb(*buttons, [MENU_BTN]))
+
+
+@router.callback_query(F.data.regexp(r"^cq:"))
+async def cb_custom(cb: CallbackQuery, state: FSMContext, db: Database):
+    await custom_page(cb, state, db, cb.data[3:])
+
+
+@router.message(Command("cqueue"))
+async def cmd_custom(msg: Message, state: FSMContext, db: Database):
+    await custom_page(msg, state, db, "home")
+
+
+@router.message(CustomForm.value, F.text)
+async def custom_input(msg: Message, state: FSMContext, db: Database):
+    await custom_page(msg, state, db, (await state.get_data())["code"], msg.text)
 
 
 # ================= запасные обработчики (регистрировать последними) =================
