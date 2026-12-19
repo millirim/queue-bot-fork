@@ -1,4 +1,6 @@
 """Общие экраны бота и веба. Действия разрешаются заново по текущему состоянию."""
+import hashlib
+import random
 from datetime import date, timedelta
 
 from common import esc, is_creator, send, short_name, web_role
@@ -175,6 +177,7 @@ class Panel:
             if self.manage:
                 self.link("👥 Состав и места", "people." + scope)
                 self.link("＋ Добавить", "add." + scope)
+                self.link("🎲 Перемешать", "shuffle." + scope)
                 self.link("👁 Предпросмотр", "preview." + scope)
                 if self.do("Открыть студентам" if q["hidden"] else "Скрыть", "show" if q["hidden"] else "hide"):
                     q["hidden"] = not q["hidden"]
@@ -183,12 +186,42 @@ class Panel:
             self.exchanges(q, scope, active)
             return
 
-        self.link("‹ В очередь", back)
+        if kind != "shuffle":
+            self.link("‹ В очередь", back)
         if kind == "pair":
             self.exchanges(q, scope, active, arg, extra)
             return
         check(self.manage)
-        if kind == "add":
+        if kind == "shuffle":
+            self.link("Отмена", back)
+            groups = {}
+            for p in entries:
+                if p in active and not entries[p].get("place"):
+                    groups.setdefault(entries[p]["score"] + effects[p][0], []).append(p)
+            groups = [g for g in groups.values() if len(g) > 1]
+            if not groups:
+                self.lines.append("Нет двух ожидающих с одинаковым приоритетом и свободными местами.")
+                return
+            self.lines.extend([
+                "⚠️ Перемешать очередь? Вернуть прежний порядок одной кнопкой нельзя.",
+                f"Участников жеребьёвки — {sum(map(len, groups))}. Перемешаются только ожидающие с равным приоритетом.",
+                "Ручные места и порядок сдавших сохранятся. Обмены применятся поверх нового порядка.",
+            ])
+            # Повторное нажатие и подтверждение после изменения списка недействительны.
+            snapshot = repr((q, groups, active, self.me)).encode()
+            version = hashlib.sha256(snapshot).hexdigest()[:16]
+            if self.do("🎲 Да, перемешать", "confirm" + version):
+                replacements = {}
+                for group in groups:
+                    shuffled = group.copy()
+                    random.SystemRandom().shuffle(shuffled)
+                    replacements.update(zip(group, shuffled))
+                # custom_order разрешает равенство по порядку записей в снимке.
+                order = [replacements.get(p, p) for p in entries]
+                q["entries"] = {p: entries[p] for p in order}
+                q["draw"] = self.next_id()
+                self.after = back
+        elif kind == "add":
             self.lines.append("Добавление сохраняет текущие места и сдачи.")
             for group in range(3):
                 if self.do(f"Подгруппа {group}" if group else "Вся группа", f"g{group}"):
