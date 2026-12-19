@@ -162,3 +162,44 @@ def test_scopes_permissions_and_subjects(tmp_path):
         finally:
             await db.close()
     asyncio.run(run())
+
+
+def test_shuffle_requires_fresh_confirmation(tmp_path, monkeypatch):
+    async def run():
+        path = tmp_path / "shuffle.db"
+        db = await group(path)
+        h = Harness()
+
+        async def act(code, who=101):
+            return await custom.screen(db, h.bot, who, code)
+
+        try:
+            await custom.screen(db, h.bot, 101, "home~new", "Защита")
+            await act("add.q1~g0")
+            await act("q.q1~show")
+            await custom.screen(db, h.bot, 101, "person.q1.1~pin", "1")
+            await act("q.q1~done", 104)
+            before = await db.custom_state()
+            warning = await act("shuffle.q1")
+            assert "⚠️" in str(warning["lines"])
+            cancel, confirm = [b["code"] for b in warning["buttons"][:2]]
+            await act(cancel)
+            assert before == await db.custom_state()
+            with pytest.raises(custom.Invalid):
+                await act(confirm, 103)
+            monkeypatch.setattr(custom.random.SystemRandom, "shuffle", lambda self, items: items.reverse())
+            result = await act(confirm)
+            assert "📌" in result["lines"][1] and "В" in result["lines"][2]
+            assert "⭐ 1. Г" in result["lines"][-1]
+            with pytest.raises(custom.Invalid):
+                await act(confirm)
+            await db.close()
+            db = Database(str(path))
+            await db.connect()
+            assert (await act("q.q1"))["lines"] == result["lines"]
+            await custom.screen(db, h.bot, 101, "person.q1.3~score", "5")
+            assert not any("confirm" in b["code"] for b in (await act("shuffle.q1"))["buttons"])
+        finally:
+            await db.close()
+
+    asyncio.run(run())
