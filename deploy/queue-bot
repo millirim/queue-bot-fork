@@ -53,6 +53,7 @@ HELP
 update() {
     cd "$CODE"
     say "Проверяю обновления"
+    git diff --quiet HEAD -- || die "Есть локальные изменения кода. Обновление остановлено."
     git fetch -q origin
     local old new
     old=$(git rev-parse HEAD)
@@ -68,7 +69,9 @@ update() {
     git log --format='  • %s' --no-merges "$old..$new"
 
     say "Бэкап базы"
-    systemctl start queue-bot-backup.service || echo "⚠️  Бэкап не удался — продолжаю"
+    if [[ -f "$DATA/queue.db" ]]; then
+        systemctl start queue-bot-backup.service || die "Бэкап не удался. Обновление остановлено."
+    fi
 
     say "Обновляю"
     git reset -q --hard "$new"

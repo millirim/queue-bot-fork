@@ -203,3 +203,33 @@ def test_shuffle_requires_fresh_confirmation(tmp_path, monkeypatch):
             await db.close()
 
     asyncio.run(run())
+
+
+def test_unlinked_and_reassigned_pin(tmp_path):
+    async def run():
+        db = await group(tmp_path / "q.db")
+        h = Harness()
+
+        async def act(code, value=None):
+            return await custom.screen(db, h.bot, 101, code, value)
+
+        try:
+            await db.unlink(4)
+            await act("home~new", "Тест")
+            await act("add.q1~g0")
+            assert "нет в боте" in str(await act("people.q1"))
+            assert "не получит" in str(await act("pair.q1.3.4"))
+            with pytest.raises(custom.Invalid):
+                await act("pair.q1.me.4~go")
+            await act("pair.q1.3.4~go")
+            assert "Вас поменял" in h.last(103)[1]
+            await act("person.q1.4~remove")
+            await act("person.q1.2~pin", "1")
+            person = await act("person.q1.2~done")
+            await act("person.q1.3~pin", "1")
+            await act(next(b["code"] for b in person["buttons"] if "~undo" in b["code"]))
+            entries = (await db.custom_state())["queues"]["q1"]["entries"]
+            assert "4" not in entries and not entries["2"]["pin"] and entries["3"]["place"] == 1
+        finally:
+            await db.close()
+    asyncio.run(run())

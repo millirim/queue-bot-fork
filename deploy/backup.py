@@ -3,6 +3,8 @@ import os
 import sqlite3
 import sys
 import time
+import tempfile
+from contextlib import closing
 from datetime import datetime
 
 DATA = os.environ.get("QUEUE_BOT_DATA", "/var/lib/queue-bot")
@@ -16,11 +18,18 @@ if not os.path.exists(DB):
 os.makedirs(BACKUPS, exist_ok=True)
 target = os.path.join(BACKUPS, f"queue-{datetime.now():%Y-%m-%d_%H%M%S}.db")
 # Встроенный бэкап SQLite: корректная копия, даже пока бот работает с базой.
-src, dst = sqlite3.connect(DB), sqlite3.connect(target)
-with dst:
-    src.backup(dst)
-src.close()
-dst.close()
+# Публикуем только полностью записанную и проверенную копию.
+with tempfile.NamedTemporaryFile(dir=BACKUPS, suffix=".tmp", delete=False) as tmp:
+    path = tmp.name
+try:
+    with closing(sqlite3.connect(DB)) as src, closing(sqlite3.connect(path)) as dst:
+        src.backup(dst)
+        if dst.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise RuntimeError("Копия базы не прошла проверку целостности")
+    os.replace(path, target)
+finally:
+    if os.path.exists(path):
+        os.unlink(path)
 for name in os.listdir(BACKUPS):
     path = os.path.join(BACKUPS, name)
     if name.startswith("queue-") and time.time() - os.path.getmtime(path) > KEEP_DAYS * 86400:

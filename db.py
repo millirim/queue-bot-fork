@@ -123,6 +123,7 @@ CREATE TABLE IF NOT EXISTS progress (
     done       INTEGER NOT NULL DEFAULT 0,
     want_since TEXT,                        -- когда нажал «хочу сдать следующее», NULL — не хочет
     lot        INTEGER,                     -- устарело: жребий теперь в таблице lots
+    undo_swap  INTEGER,                     -- обмен, завершённый этой сдачей
     undo_until TEXT,                        -- до какого времени можно отменить своё «Сдал»
     undo_want  TEXT,                        -- отметка «хочу сдать», которую вернёт отмена
     PRIMARY KEY (student_id, subject_id)
@@ -461,6 +462,7 @@ class Database:
     async def _add_new_columns(self) -> None:
         await self._add_column("students", "subgroup", "INTEGER NOT NULL DEFAULT 0")
         await self._add_column("progress", "lot", "INTEGER")
+        await self._add_column("progress", "undo_swap", "INTEGER")
         await self._add_column("progress", "undo_until", "TEXT")
         await self._add_column("progress", "undo_want", "TEXT")
         await self._add_column("request_notices", "kind", "TEXT NOT NULL DEFAULT 'reg'")
@@ -1069,7 +1071,7 @@ class Database:
         await self._ensure_progress(student_id, subject_id)
         changed = await self._write(
             "UPDATE progress SET done = done + ?, want_since = CASE WHEN ? > 0 THEN NULL ELSE want_since END, "
-            "undo_until = NULL, undo_want = NULL "
+            "undo_until = NULL, undo_want = NULL, undo_swap = NULL "
             "WHERE student_id = ? AND subject_id = ? AND done + ? BETWEEN 0 AND ?",
             (delta, delta, student_id, subject_id, delta, subject.total),
         )
@@ -1090,12 +1092,13 @@ class Database:
         progress = await self._one(
             "SELECT want_since FROM progress WHERE student_id = ? AND subject_id = ?", (student_id, subject_id)
         )
+        swaps = await self.active_swaps(subject_id, student_id)
         done = await self._change_done(student_id, subject_id, 1)
         if done is not None:
             until = (local_now() + timedelta(seconds=UNDO_SECONDS)).isoformat(timespec="seconds")
             await self._write(
-                "UPDATE progress SET undo_until = ?, undo_want = ? WHERE student_id = ? AND subject_id = ?",
-                (until, progress["want_since"] if progress else None, student_id, subject_id),
+                "UPDATE progress SET undo_swap = ?, undo_until = ?, undo_want = ? WHERE student_id = ? AND subject_id = ?",
+                (swaps[0].id if swaps else None, until, progress["want_since"] if progress else None, student_id, subject_id),
             )
         return done
 
@@ -1114,18 +1117,29 @@ class Database:
         """Отменяет своё «Сдал», если не прошла минута: всё как было, приоритет тот же. None — поздно."""
         if not await self.undo_until(student_id, subject_id):
             return None
+        row = await self._one("SELECT undo_swap FROM progress WHERE student_id=? AND subject_id=?",
+                              (student_id, subject_id))
         await self._write(
-            "UPDATE progress SET done = done - 1, want_since = undo_want, undo_until = NULL, undo_want = NULL "
+            "UPDATE progress SET done = done - 1, want_since = undo_want, undo_until = NULL, undo_want = NULL, undo_swap = NULL "
             "WHERE student_id = ? AND subject_id = ? AND done > 0",
             (student_id, subject_id),
         )
         if await self.active_swaps(subject_id, student_id):
             await self._end_swaps(student_id, subject_id)  # за эту минуту успел договориться о новом — число сданных снова другое
-        else:  # обмен, который закончил этот «Сдал», возвращается: ошибся кнопкой — ничего не потерял
-            since = (local_now() - timedelta(seconds=UNDO_SECONDS + 5)).isoformat(timespec="seconds")
-            await self._write(
-                "UPDATE swaps SET status = 'active', ended_at = NULL, ended_by = NULL WHERE subject_id = ? AND ended_by = ? "
-                "AND status = 'used' AND ended_at >= ?", (subject_id, student_id, since))
+        elif row["undo_swap"]:
+            # За минуту партнёр мог сдать, уйти из группы или заключить другой обмен.
+            swap = await self.get_swap(row["undo_swap"])
+            if swap and swap.status == "used":
+                other = swap.partner(student_id)
+                expected = swap.work_from if other == swap.from_id else swap.work_to
+                partner = await self.get_student(other)
+                progress = await self._one("SELECT done FROM progress WHERE student_id=? AND subject_id=?",
+                                           (other, subject_id))
+                if (partner and partner.active and partner.linked
+                        and (progress["done"] if progress else 0) + 1 == expected
+                        and not await self.active_swaps(subject_id, other)):
+                    await self._write("UPDATE swaps SET status='active', ended_at=NULL, ended_by=NULL "
+                                      "WHERE id=? AND subject_id=? AND ended_by=?", (swap.id, subject_id, student_id))
         return (await self._one(
             "SELECT done FROM progress WHERE student_id = ? AND subject_id = ?", (student_id, subject_id)
         ))["done"]

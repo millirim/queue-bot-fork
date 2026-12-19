@@ -170,6 +170,8 @@ class Panel:
             if kind == "preview":
                 self.link("‹ Управление", back)
                 return
+            if self.me in active:
+                self.lines[0] += f" · Твоё место — {active.index(self.me)+1} из {len(active)}"
             if self.me in entries:
                 self.completion(q, self.me, False)
             self.link("↻ Обновить", back)
@@ -233,8 +235,10 @@ class Panel:
                 if p not in entries and self.do("＋ " + person.name, p):
                     entries[p] = dict(score=0)
         elif kind == "people":
-            for p in active + finished:
-                self.link(("⭐ " if p in finished else "") + self.people[p].name, f"person.{scope}.{p}")
+            for i, p in enumerate(active + finished, 1):
+                prefix = f"⭐ {i-len(active)}. " if p in finished else f"{i}. "
+                suffix = "" if self.people[p].linked else " · нет в боте"
+                self.link(prefix + self.people[p].name + suffix, f"person.{scope}.{p}")
         else:
             check(kind == "person" and arg in entries and arg in self.people)
             self.title += " · " + self.people[arg].name
@@ -258,7 +262,7 @@ class Panel:
                             place = number(self.value, 1, len(active))
                         check(1 <= place <= len(active), "Позиция вне очереди")
                         self.detail = f"место №{place}"
-                        check(not any(x.get("place") == place and p != arg for p, x in entries.items()),
+                        check(not any(entries[p].get("place") == place and p != arg for p in active),
                               "Место уже закреплено. Сначала освободите его.")
                         e.update(place=place, pin=key == "pin")
                 if e.get("place") and self.do(f"Освободить место №{e['place']}", "release"):
@@ -281,17 +285,20 @@ class Panel:
                     if p not in (w["a"], w["b"]):
                         continue
                     if w["status"] == "active":
-                        w.update(status="used", ended=p)
+                        w.update(status="used", ended=p, completion=e["done"])
                         self.notify(w["b"] if p == w["a"] else w["a"], f"🔁 {q['name']} · обмен завершён после сдачи.")
                     elif w["status"] == "pending":
                         w["status"] = "cancelled"
         elif staff or e["until"] >= self.now.isoformat():
             if self.do("↩️ Отменить сдачу", f"undo{e['done']}"):
-                del e["done"]
+                completion = e.pop("done")
+                if e.get("place") and any(x != p and x in self.people and not other.get("done")
+                                          and other.get("place") == e["place"] for x, other in q["entries"].items()):
+                    e.update(place=0, pin=False)
                 if not staff:
                     for w in q["swaps"].values():
-                        if w["status"] == "used" and w.get("ended") == p and all(
-                            x in q["entries"] and not q["entries"][x].get("done") for x in (w["a"], w["b"])
+                        if w["status"] == "used" and w.get("ended") == p and w.get("completion") == completion and all(
+                            x in self.people and x in q["entries"] and not q["entries"][x].get("done") for x in (w["a"], w["b"])
                         ):
                             w["status"] = "active"
 
@@ -357,20 +364,23 @@ class Panel:
                     check(x in active and y in active)
                     self.activate(q, x, y, active, False)
                     return
-        available = [p for p in active if p not in busy and self.people[p].linked]
+        free = [p for p in active if p not in busy]
+        available = [p for p in free if self.people[p].linked]
         if not a:
             if self.swap and self.me in available and len(available) > 1:
                 self.link("🔁 Предложить обмен", f"pair.{scope}.me")
-            if self.force and len(available) > 1:
+            if self.force and len(free) > 1:
                 self.link("🔁 Обмен без согласия", f"pair.{scope}.admin")
             return
         if a == "admin":
             check(self.force)
-            for p in available:
-                self.link(self.people[p].name, f"pair.{scope}.{p}")
+            for p in free:
+                self.link(self.people[p].name + ("" if self.people[p].linked else " · нет в боте"), f"pair.{scope}.{p}")
             return
         forced = a != "me"
-        if not forced:
+        if forced:
+            available = free
+        else:
             a = self.me
         check(a in available and (self.force if forced else self.swap))
         self.lines.append("Первый участник · " + self.people[a].name)
@@ -380,6 +390,8 @@ class Panel:
                     self.link(self.people[p].name, self.route + "." + p)
             return
         check(b in available and a != b)
+        if forced and not all(self.people[x].linked for x in (a, b)):
+            self.lines.append("⚠️ Участник без Telegram не получит уведомление.")
         names = self.people[a].name + " ↔ " + self.people[b].name
         if self.do(("Поменять " if forced else "Предложить ") + names, "go"):
             if forced:
@@ -469,12 +481,13 @@ class Panel:
         self.link("Только здесь" if extra else "Во всех подключённых", route if extra else route + ".all")
         assigned = t["assigned"].setdefault(target, [])
         votes = t["votes"].setdefault(target, {})
-        threshold = sum(s.linked for s in self.people.values()) // 2 + 1
+        electorate = {p for p, s in self.people.items() if s.linked}
+        threshold = len(electorate) // 2 + 1
         for p, person in self.people.items():
             if p not in members:
                 continue
             on = p in assigned
-            ballot = votes.get(p, [])
+            ballot = [v for v in votes.get(p, []) if v in electorate]
             if self.manage or (self.me == p and t["mode"] == "self"):
                 label = "Снять" if on else "Назначить"
                 if t["mode"] == "approve" and ballot:
@@ -487,7 +500,7 @@ class Panel:
                     else:
                         assigned.append(p)
                     votes.pop(p, None)
-            if not on and self.me and (t["mode"] == "vote" or t["mode"] == "approve" and p == self.me):
+            if not on and self.me in electorate and self.me in members and (t["mode"] == "vote" or t["mode"] == "approve" and p == self.me):
                 label = f"За {person.name} · {len(ballot)}/{threshold}" if t["mode"] == "vote" else "Подать заявку"
                 voted = self.me in ballot
                 if self.do(("Отозвать · " if voted else "") + label, ("unvote" if voted else "vote")+p):
