@@ -101,6 +101,7 @@ async def show_menu(target: Message | CallbackQuery, db: Database, staff: Staff)
         [btn("👥 Люди", "ap"), btn("📋 Сданные", "aq")],
         [btn("📢 Рассылка", "ab"), btn("📜 Журнал", "aj")],
     ]
+    rows.append([btn("📋 Особые очереди и обмены", "cq:home")])
     if staff.admin:
         rows.append([btn("📚 Предметы", "as"), btn("💾 Копия базы", "abk")])
         polls_on = await feature_allowed(db, "polls", staff.chat_id, await db.student_by_chat(staff.chat_id))
