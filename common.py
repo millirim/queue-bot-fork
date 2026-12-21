@@ -363,6 +363,8 @@ def poll_text(poll: Poll, counts: dict[int, int] | None, members: int, mine: int
     """Текст голосования. counts=None — результаты скрыты (человек ещё не проголосовал); иначе столбики и проценты."""
     status = "🔒 закрыто" if poll.closed else "открыто"
     text = f"🗳 <b>{esc(poll.question)}</b>\n<i>Голосование {status}, анонимное: видно, сколько голосов, но не кто за что.</i>\n"
+    if poll.created_by:
+        text += f"Автор — {esc(poll.created_by)}\n"
     if counts is None:
         return text + "\nВыбери вариант — после голоса увидишь результаты."
     total = sum(counts.values())

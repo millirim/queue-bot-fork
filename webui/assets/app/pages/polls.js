@@ -36,6 +36,7 @@ export async function page(el, _params, token) {
     ] : null;
     return h("section", { class: "card poll" + (p.closed ? " closed" : "") },
       h("div", { class: "poll-head" }, h("h2", { text: p.question }), items ? moreButton(items) : null),
+      p.created_by ? h("div", { class: "muted", text: "Автор — " + p.created_by }) : null,
       h("div", { class: "opts" }, p.options.map((o) => option(p, o))),
       h("div", { class: "poll-foot muted small", text: foot }));
   };

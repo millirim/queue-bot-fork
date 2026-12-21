@@ -106,6 +106,23 @@ CREATE TABLE IF NOT EXISTS custom_state (
     payload TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS agent_config (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    at TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    result TEXT NOT NULL,
+    previous TEXT,
+    revision TEXT,
+    UNIQUE(agent, request_key)
+);
+
 -- Серверные логи (logsink.py): всё, что бот пишет через logging. Хранятся последние 5000 строк.
 CREATE TABLE IF NOT EXISTS server_log (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -425,6 +442,8 @@ class Database:
         self._touched: dict[tuple[int, str], float] = {}
         self._progress_lock = asyncio.Lock()
         self.custom_lock = asyncio.Lock()
+        self.agent_lock = asyncio.Lock()
+        self.mcp_lock = asyncio.Lock()
 
     async def connect(self) -> None:
         folder = os.path.dirname(self.path)
@@ -1366,3 +1385,39 @@ class Database:
         rows = await self._all("SELECT * FROM audit ORDER BY id DESC LIMIT ? OFFSET ?", (limit + 1, offset))
         records = [AuditRecord(datetime.fromisoformat(r["at"]), r["actor_name"], r["text"]) for r in rows[:limit]]
         return records, len(rows) > limit
+
+    # --- Доступ агентов. Вызовы сериализуются agent_lock, изменения очередей также custom_lock. ---
+    async def agent_config(self):
+        row = await self._one("SELECT payload FROM agent_config WHERE id=1")
+        return json.loads(row["payload"]) if row else {"enabled": False, "agents": {}}
+
+    async def save_agents(self, config):
+        await self._write("INSERT OR REPLACE INTO agent_config VALUES(1,?)", (json.dumps(config),))
+
+    async def agent_history(self, agent, revision=None):
+        return [dict(row) for row in await self._all(
+            "SELECT id,at,operation,previous IS NOT NULL AND (? IS NULL OR revision=?) AS reversible "
+            "FROM agent_history WHERE agent=? ORDER BY id DESC LIMIT 25", (revision, revision, agent))]
+
+    async def agent_event(self, agent, key):
+        field = "id" if isinstance(key, int) else "request_key"
+        return await self._one(f"SELECT * FROM agent_history WHERE agent=? AND {field}=?", (agent, key))
+
+    async def agent_commit(self, agent, key, fingerprint, operation, result, before=None, after=None, revision=None):
+        # Отдельная транзакция: ни один commit общего соединения не разделит журнал и состав.
+        async with aiosqlite.connect(self.path) as conn:
+            await conn.execute("BEGIN IMMEDIATE")
+            cur = await conn.execute(
+                "INSERT INTO agent_history(agent,request_key,fingerprint,at,operation,result,previous,revision) "
+                "VALUES(?,?,?,?,?,?,?,?)", (agent, key, fingerprint, local_now().isoformat(timespec="seconds"),
+                                            operation, json.dumps(result, ensure_ascii=False),
+                                            json.dumps(before, ensure_ascii=False) if before else None, revision))
+            if after is not None:
+                await conn.execute("INSERT OR REPLACE INTO custom_state VALUES(1,?)",
+                                   (json.dumps(after, ensure_ascii=False),))
+                await conn.execute("UPDATE agent_history SET previous=NULL WHERE id <= ?", (cur.lastrowid - 50,))
+            await conn.commit()
+            return cur.lastrowid
+
+    async def agent_result(self, event, result):
+        await self._write("UPDATE agent_history SET result=? WHERE id=?", (json.dumps(result, ensure_ascii=False), event))

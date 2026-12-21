@@ -42,8 +42,8 @@ Telegram-бот «живая очередь на сдачу лаб» для од
 | `updater.py` | кнопка «Обновить бота»: запрос → systemd от root → итог админу в чат |
 | `deploy/` | установка на Debian, команда `queue-bot`, systemd, бэкапы, дежурный ответчик на время перезапуска (`maintenance.py`) |
 | `tests/` | pytest + сквозной сценарий на поддельном Telegram (`harness.py`) |
+| `agents/` | MCP, OAuth и права. См. `docs/AGENTS-MCP.md`, `README-DOT.md`. |
 
-## Интерфейс
 Переписывание веб-интерфейса: задание, ограничения и стенд — `docs/UI-REWRITE.md`; предпросмотр на вымышленных данных — `tools/ui_preview/`.
 
 ## Команды
