@@ -155,8 +155,13 @@ class Session:
     def roster(self):
         return [dict(id=s.id, name=s.name, subgroup=s.subgroup, linked=s.linked) for s in self.p.people.values()]
 
+    def settings(self, key):
+        q = self.p.queues[key]
+        return dict(hidden=q["hidden"], student_swaps=q.get("student_swaps", True))
+
     def context(self):
-        return dict(instructions=self.guide, queues=self.queues(), rights=self.agent["rights"],
+        return dict(instructions=self.guide, queues=self.queues(),
+                    queue_settings={k: self.settings(k) for k in self.queues() if k in self.p.queues}, rights=self.agent["rights"],
                     students=self.roster() if "roster" in self.agent["rights"] else [],
                     as_of=self.p.now.isoformat(timespec="seconds"))
 
@@ -220,7 +225,7 @@ class Session:
             row = next((r for r in rows if str(r["id"]) == self.p.me), None)
             check(row, "Владелец не состоит в очереди.")
             return dict(row, queue=self.queues()[k], ahead=row["place"]-1 if row["place"] else 0)
-        return dict(queue=self.queues()[k], rows=rows)
+        return dict(queue=self.queues()[k], rows=rows, **(self.settings(k) if k in self.p.queues else {}))
 
     async def click(self, route, action, value=None):
         await self.p.draw(route, action, value)
