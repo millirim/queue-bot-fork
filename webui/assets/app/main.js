@@ -1,3 +1,4 @@
+import * as agents from "./pages/agents.js";
 // Вход в приложение: Telegram, вход, каркас (меню по ролям), маршруты, значки, тема.
 import { h, fill, icon, state, store, api, can, featureOn, leavePage, initials, nick, roleName, firstName } from "./core.js";
 import { button, sheet, segmented, toggle, confirm, toast, action, pageHead, closePopover, empty, skeleton } from "./ui.js";
@@ -59,8 +60,10 @@ const NAV = [
   { id: "polls", label: "Голосования", short: "Опросы", ic: "vote", badge: "polls", feature: "polls" },
   { id: "games", label: "Игры", ic: "game", feature: "games" },
   { id: "ideas", label: "Идеи", ic: "idea", badge: "suggestions", feature: "suggestions" },
+  { id: "agents", label: "Agents", ic: "system", min: "admin", creatorOnly: true },
 ];
 const PAGES = {
+  agents: agents.page,
   queue: queue.page, polls: polls.page, games: games.page, ideas: ideas.page, help: help.page, manage: manage.page, system: system.page,
 };
 // Старые адреса (закладки, ссылки из бота) ведут в новые разделы.
@@ -70,7 +73,7 @@ const LEGACY = {
   subjects: "system/subjects", live: "system/live", server: "system/status",
 };
 
-const navItems = () => NAV.filter((it) => (!it.min || can(it.min)) && featureOn(it.feature));
+const navItems = () => NAV.filter((it) => (!it.creatorOnly || state.me?.creator) && (!it.min || can(it.min)) && featureOn(it.feature));
 const allowed = (id) => id === "help" || navItems().some((it) => it.id === id);
 
 // ---------- каркас ----------
@@ -204,6 +207,10 @@ function renderLogin() {
         history.replaceState(null, "", "/#/queue");
         await boot();
       })]
+    : location.hash.startsWith("#/agents/") ? [
+      h("h1", { text: "Подключение агента" }),
+      h("p", { text: "Откройте ссылку из /web в другой вкладке этого браузера, войдите и вернитесь сюда." }),
+      button("Проверить вход", { kind: "primary", onClick: boot })]
     : [h("h1", { text: "Вход через Telegram" }), h("p", { class: "muted" }, "Открой бота группы и нажми «Панель» — или отправь ", h("code", { text: "/web" }), ".")];
   fill(document.getElementById("app"), h("div", { class: "login" }, h("div", { class: "login-card" }, h("img", { class: "login-mark", src: "/assets/mark.svg", alt: "" }), body)));
 }

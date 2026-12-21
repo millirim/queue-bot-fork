@@ -1474,6 +1474,8 @@ def make_app(db: Database, bot: Bot) -> web.Application:
     app[DB], app[BOT] = db, bot
     app.cleanup_ctx.append(games_session_ctx)
     r = app.router
+    from agents.transport import setup
+    setup(r)
     r.add_get("/", index)
     r.add_get("/login", index)
     r.add_static("/assets/", UI / "assets")
