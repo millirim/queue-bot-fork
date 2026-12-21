@@ -160,7 +160,16 @@ def test_bulk(tmp_path):
             assert (await call("force_swap", queue="s1", first=2, second=3, request_id="test-6666"))["notified"] == 2
             await call("add_subject", name="Тест", total=4, request_id="test-7777")
             assert (await call("create_poll", question="Когда?", options=["А","Б"], request_id="test-8888"))["sent"] == 4
+            assert "Автор — админ Подпись" in h.last(102)[1]
             assert (await call("broadcast", text="Тест", request_id="test-9999"))["sent"] == 4
+            assert "— Подпись" in h.last(102)[1]
+            sid = await db.add_suggestion(2, "Идея", True)
+            await call("answer_suggestion", suggestion_id=sid, status="done", reply="Готово", request_id="idea-0001")
+            assert (await call("list_suggestions"))[0]["reply_by"] == "Подпись"
+            assert "Подпись" in h.last(102)[1] and "Готово" in h.last(102)[1]
+            a["rights"].remove("ideas")
+            with pytest.raises(Invalid):
+                await call("list_suggestions")
         finally:
             await db.close()
     asyncio.run(run())
