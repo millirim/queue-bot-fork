@@ -48,13 +48,34 @@ def digest(value):
     return encoded(hashlib.sha256(value.encode()).digest())
 
 
+def callback_allowed(uri):
+    return isinstance(uri, str) and (uri in CALLBACKS or bool(re.fullmatch(
+        r"https://chatgpt[.]com/connector/oauth/a-[A-Za-z0-9_-]{1,180}", uri)))
+
+
 def client_id(uris):
-    # Всего три возможных набора адресов. Динамическая регистрация не создаёт строк в БД.
-    return "queue-" + digest("\n".join(sorted(uris)))
+    # Сохраняем прежние ID. Для смешанных наборов кодируем точный список адресов.
+    addresses = sorted(set(uris))
+    value = "\n".join(addresses)
+    if len(addresses) > 1 and not set(addresses) <= CALLBACKS:
+        return "queue-list-" + encoded(value.encode())
+    return "queue-" + digest(value)
 
 
 def valid_client(client, uri):
-    return uri in CALLBACKS and client in (client_id([uri]), client_id(CALLBACKS))
+    if not callback_allowed(uri) or not isinstance(client, str):
+        return False
+    if client == client_id([uri]) or (uri in CALLBACKS and client == client_id(CALLBACKS)):
+        return True
+    if not client.startswith("queue-list-") or len(client) > 1400:
+        return False
+    try:
+        raw = client.removeprefix("queue-list-")
+        addresses = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode().split("\n")
+    except ValueError:
+        return False
+    return (2 <= len(addresses) <= 4 and all(map(callback_allowed, addresses))
+            and uri in addresses and client == client_id(addresses))
 
 
 async def discovery(request):
@@ -73,7 +94,7 @@ async def register(request):
         data = await request.json()
         require(isinstance(data, dict))
         uris = data.get("redirect_uris")
-        require(isinstance(uris, list) and 1 <= len(uris) <= 2 and set(uris) <= CALLBACKS)
+        require(isinstance(uris, list) and 1 <= len(uris) <= 4 and all(map(callback_allowed, uris)))
         return respond(dict(client_id=client_id(set(uris)), redirect_uris=uris, token_endpoint_auth_method="none",
                             grant_types=["authorization_code", "refresh_token"], response_types=["code"], scope=SCOPE), 201)
     except (ValueError, TypeError):
