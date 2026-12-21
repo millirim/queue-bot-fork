@@ -43,6 +43,7 @@ async def screen(db, bot, chat, code="home", value=None, view=None):
         panel.db = db
         panel.manage = current != "user" and await allowed("custom_queue")
         panel.force = current != "user" and await allowed("force_swap")
+        panel.student_view = current == "user"
         panel.swap = await allowed("swap")
         panel.me = str(student.id) if student else ""
         panel.name = student.name if student else f"Создатель (ID {chat})"
@@ -72,6 +73,8 @@ async def screen(db, bot, chat, code="home", value=None, view=None):
 
 
 class Panel:
+    student_view = False
+
     def next_id(self):
         self.state["next"] += 1
         return str(self.state["next"] - 1)
@@ -181,6 +184,10 @@ class Panel:
                 self.link("👁 Предпросмотр", "preview." + scope)
                 if self.do("Открыть студентам" if q["hidden"] else "Скрыть", "show" if q["hidden"] else "hide"):
                     q["hidden"] = not q["hidden"]
+                enabled = q.get("student_swaps", True)
+                if self.do("🔁 Обмен студентов · " + ("включён" if enabled else "выключен"),
+                           "swapoff" if enabled else "swapon"):
+                    q["student_swaps"] = not enabled
                 if self.do("Переименовать", "rename", "Новое название"):
                     q["name"] = self.value
             self.exchanges(q, scope, active)
@@ -335,6 +342,7 @@ class Panel:
             self.link("‹ Назад к предмету", "subject." + scope)
 
     def exchanges(self, q, scope, active, a="", b=""):
+        allowed = self.swap and (not self.student_view or q.get("student_swaps", True))
         swaps = q["swaps"]
         busy = set()
         for key, w in swaps.items():
@@ -353,13 +361,13 @@ class Panel:
                     w["status"] = "cancelled"
                     for p in (x, y):
                         self.notify(p, f"{self.title} · обмен отменил(а) {self.name}")
-                if w["status"] == "pending" and self.me == y and self.swap and self.do("Принять " + names, "yes"+key):
+                if w["status"] == "pending" and self.me == y and allowed and self.do("Принять " + names, "yes"+key):
                     check(x in active and y in active)
                     self.activate(q, x, y, active, False)
                     return
         available = [p for p in active if p not in busy and self.people[p].linked]
         if not a:
-            if self.swap and self.me in available and len(available) > 1:
+            if allowed and self.me in available and len(available) > 1:
                 self.link("🔁 Предложить обмен", f"pair.{scope}.me")
             if self.force and len(available) > 1:
                 self.link("🔁 Обмен без согласия", f"pair.{scope}.admin")
@@ -372,7 +380,7 @@ class Panel:
         forced = a != "me"
         if not forced:
             a = self.me
-        check(a in available and (self.force if forced else self.swap))
+        check(a in available and (self.force if forced else allowed))
         self.lines.append("Первый участник · " + self.people[a].name)
         if not b:
             for p in available:

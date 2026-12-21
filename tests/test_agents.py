@@ -160,6 +160,8 @@ def test_bulk(tmp_path):
             assert not (await db.custom_state())["queues"]
             created = await call("create_queue", name="Курс", request_id="test-1111")
             key = created["results"][0]["queue"]
+            assert (await call("get_context"))["queue_settings"][key] == dict(hidden=True, student_swaps=True)
+            assert (await call("get_queue", queue=key))["student_swaps"]
             await call("add_members", members=[1, 2, 3], queue=key, request_id="test-2222")
             with pytest.raises(Invalid):
                 await call("undo_action", request_id="undo-2222", action_id=created["action_id"])

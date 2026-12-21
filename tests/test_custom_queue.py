@@ -59,6 +59,19 @@ def test_menu_and_web(tmp_path, monkeypatch):
             await post("person.q1.3~score", 403)
             await post("exchange.s1.3.2~force", 403)
             assert (await post("q.q1"))["title"] == "Защита <2026>"
+            await custom.screen(db, h.bot, 101, "pair.q1.me.3~go")
+            accept = next(b["code"] for b in (await post("q.q1"))["buttons"] if "~yes" in b["code"])
+            await h.press(dp, 101, "cq:q.q1~swapoff")
+            await post("q.q1~swapon", 403)
+            before = await db.custom_state()
+            assert before["queues"]["q1"]["student_swaps"] is False
+            assert "pair.q1.me" not in str(await post("q.q1"))
+            for code in (accept, "pair.q1.me.2~go"):
+                await post(code, 403)
+                await h.press(dp, 103, "cq:" + code)
+                assert await db.custom_state() == before
+            await h.press(dp, 101, "cq:q.q1~swapon")
+            assert "pair.q1.me" in str(await post("q.q1"))
             assert "⭐ 1." in str(await post("q.q1~done"))
             await post("q.q1~done", 403)
             await h.press(dp, 103, "cq:q.q1")
