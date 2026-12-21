@@ -17,7 +17,12 @@ HEAD = {"X-Queue-Bot": "1"}
 REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect"
 
 
-def test_oauth_mcp(tmp_path, monkeypatch):
+MODERN = "https://chatgpt.com/connector/oauth/a-Test_123-456"
+
+
+@pytest.mark.parametrize("redirect", [REDIRECT, MODERN])
+def test_oauth_mcp(tmp_path, monkeypatch, redirect):
+    REDIRECT = redirect
     monkeypatch.setattr(config, "CREATOR_IDS", {101})
     monkeypatch.setattr(config, "WEB_PORT", 8080)
     monkeypatch.setattr(config, "WEB_ROLES", {"user", "admin"})
@@ -58,11 +63,18 @@ def test_oauth_mcp(tmp_path, monkeypatch):
             agent, = (await (await c.get("/api/agents")).json())["agents"]
             aid = agent["id"]
             await manage("master", enabled=True)
+            for bad in [MODERN + "/extra", MODERN + "?next=x", MODERN.replace(".com", ".com.example")]:
+                assert (await c.post("/oauth/register", json=dict(redirect_uris=[bad]))).status == 400
+            mixed = await (await c.post("/oauth/register", json=dict(redirect_uris=[MODERN, REDIRECT]))).json()
+            assert access.valid_client(mixed["client_id"], MODERN)
+            assert not access.valid_client(mixed["client_id"], MODERN + "x")
             reg = await (await c.post("/oauth/register", json=dict(redirect_uris=[REDIRECT]))).json()
             client = reg["client_id"]
             verifier = "a"*50
             auth = dict(redirect_uri=REDIRECT, response_type="code", code_challenge_method="S256",
                         code_challenge=access.digest(verifier), client_id=client, state="abc", resource=access.resource())
+            other = dict(auth, redirect_uri=MODERN + "x")
+            assert (await c.get("/oauth/authorize", params=other, allow_redirects=False)).status == 400
             r = await c.get("/oauth/authorize", params=auth, allow_redirects=False)
             assert r.status == 302 and "/#/agents/" in r.headers["Location"]
             redirect = (await manage("connect", id=aid, auth=auth))["redirect"]
