@@ -111,3 +111,26 @@ def test_old_pending_offer_expires(tmp_path):
         assert await db.pending_swaps(subj.id, a) == []
         await db.close()
     asyncio.run(scenario())
+
+
+def test_undo_restores_only_last_swap_and_checks_partner(tmp_path):
+    async def run():
+        db, people, subject = await make(tmp_path)
+        try:
+            a, b, c, d = list(people.values())[:4]
+            sid = subject.id
+            first = await db.force_swap(a, b, sid)
+            await db.mark_done(a, sid)
+            second = await db.force_swap(a, c, sid)
+            await db.mark_done(a, sid)
+            await db.undo_done(a, sid)
+            assert await db.active_swaps(sid) == [second]
+            assert (await db.get_swap(first.id)).status == "used"
+            await db.mark_done(a, sid)
+            await db.mark_done(c, sid)
+            third = await db.force_swap(c, d, sid)
+            await db.undo_done(a, sid)
+            assert await db.active_swaps(sid) == [third]
+        finally:
+            await db.close()
+    asyncio.run(run())

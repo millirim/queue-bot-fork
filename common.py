@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 
 from aiogram import BaseMiddleware, Bot
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter, TelegramNetworkError, TelegramServerError
 from aiogram.types import (
     BotCommand, BotCommandScopeChat, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, Message,
     ReplyKeyboardMarkup, ReplyKeyboardRemove, MenuButtonCommands, MenuButtonDefault, MenuButtonWebApp, WebAppInfo,
@@ -200,7 +200,20 @@ async def show(
     """Редактирует сообщение с кнопкой или отправляет новое, если ответ на текст."""
     if isinstance(target, CallbackQuery):
         try:
-            await target.message.edit_text(text, reply_markup=markup)
+            # Повторяем только редактирование того же сообщения, не действие кнопки.
+            try:
+                await target.message.edit_text(text, reply_markup=markup)
+            except (TelegramNetworkError, TelegramServerError):
+                await asyncio.sleep(0.5)
+                await target.message.edit_text(text, reply_markup=markup)
+        except (TelegramNetworkError, TelegramServerError):
+            log.warning("Telegram дважды не ответил при обновлении сообщения")
+            if ack:
+                try:
+                    await target.answer("Связь с Telegram прервалась. Обнови экран перед повтором.", show_alert=True)
+                except TelegramAPIError:
+                    pass
+            return
         except TelegramRetryAfter as e:
             await target.answer(f"Telegram просит подождать {e.retry_after} с — нажми чуть позже", show_alert=True)
             return
