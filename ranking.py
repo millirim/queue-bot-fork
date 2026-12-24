@@ -97,15 +97,51 @@ def tag_effect(tags, scope, person, today):
     return score, "".join(marks)
 
 
+def _placed(entries, participants, effects, places):
+    free = [p for p in participants if p not in places]
+    free.sort(key=lambda p: -entries[p]["score"] - effects[p][0])
+    for place, person in sorted((place, p) for p, place in places.items()):
+        free.insert(place - 1, person)
+    return free
+
+
+def completion_slots(queue, people, effects):
+    """Позиции участников на момент сдачи в полном списке."""
+    entries = queue["entries"]
+    members = [p for p in entries if p in people]
+    finished = [p for p in members if entries[p].get("done")]
+    taken = {p: entries[p]["done_slot"] for p in finished if entries[p].get("done_slot")}
+    # Старые записи не содержат места сдачи. Восстанавливаем его с учётом
+    # завершённых обменов, не возвращая сами обмены в действующую очередь.
+    if any(not entries[p].get("done_slot") for p in finished):
+        places = {p: entries[p]["place"] for p in members if entries[p].get("place")}
+        order = _placed(entries, members, effects, places)
+        for pair in queue["swaps"].values():
+            a, b = pair["a"], pair["b"]
+            if pair["status"] == "used" and a in order and b in order:
+                i, j = order.index(a), order.index(b)
+                order[i], order[j] = b, a
+        for p in finished:
+            if not entries[p].get("done_slot"):
+                taken[p] = order.index(p) + 1
+    return taken
+
+
+def waiting_slots(queue, people, effects):
+    """Номера в полном списке, ещё не занятые сдавшими."""
+    taken = set(completion_slots(queue, people, effects).values())
+    count = sum(p in people and not e.get("done") for p, e in queue["entries"].items())
+    return [i for i in range(1, count + len(taken) + 1) if i not in taken][:count]
+
+
 def custom_order(queue, people, effects):
-    """Сначала сумма, затем порядок добавления. Ручные места занимают слоты до обменов."""
+    """Ручные номера относятся к полному списку. Сдачи впереди сдвигают их вверх."""
     entries = queue["entries"]
     active = [p for p in entries if p in people and not entries[p].get("done")]
-    active.sort(key=lambda p: -entries[p]["score"] - effects[p][0])
-    fixed = sorted((entries[p]["place"], p) for p in active if entries[p].get("place"))
-    free = [p for p in active if not entries[p].get("place")]
-    for place, person in fixed:
-        free.insert(place - 1, person)
+    slots = waiting_slots(queue, people, effects)
+    places = {p: sum(i <= entries[p]["place"] for i in slots) or 1
+              for p in active if entries[p].get("place")}
+    free = _placed(entries, active, effects, places)
     for pair in queue["swaps"].values():
         a, b = pair["a"], pair["b"]
         if pair["status"] == "active" and a in free and b in free:

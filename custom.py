@@ -5,7 +5,7 @@ from datetime import date, timedelta
 
 from common import esc, is_creator, send, short_name, web_role
 from db import UNDO_SECONDS, local_now
-from ranking import custom_order, tag_effect
+from ranking import custom_order, tag_effect, waiting_slots
 
 
 class Invalid(ValueError):
@@ -154,6 +154,7 @@ class Panel:
         entries = q["entries"]
         effects = {p: tag_effect(self.tags, scope, p, self.today) for p in entries}
         active, finished = custom_order(q, self.people, effects)
+        slots = waiting_slots(q, self.people, effects)
         back = "q." + scope
         if kind in ("q", "preview"):
             if kind == "preview":
@@ -174,7 +175,7 @@ class Panel:
                 self.link("‹ Управление", back)
                 return
             if self.me in entries:
-                self.completion(q, self.me, False)
+                self.completion(q, self.me, False, active, slots)
             self.link("↻ Обновить", back)
             self.tag_links(scope)
             if self.manage:
@@ -246,7 +247,7 @@ class Panel:
             check(kind == "person" and arg in entries and arg in self.people)
             self.title += " · " + self.people[arg].name
             e = entries[arg]
-            self.completion(q, arg, True)
+            self.completion(q, arg, True, active, slots)
             if arg in active:
                 self.lines += [f"Место {active.index(arg)+1} из {len(active)}",
                                f"Личный приоритет {e['score']} · параметры {effects[arg][0]:+d}"]
@@ -265,10 +266,11 @@ class Panel:
                             place = number(self.value, 1, len(active))
                         check(1 <= place <= len(active), "Позиция вне очереди")
                         self.detail = f"место №{place}"
+                        place = slots[place - 1]
                         check(not any(x.get("place") == place and p != arg for p, x in entries.items()),
                               "Место уже закреплено. Сначала освободите его.")
                         e.update(place=place, pin=key == "pin")
-                if e.get("place") and self.do(f"Освободить место №{e['place']}", "release"):
+                if e.get("place") and self.do(f"Освободить место №{active.index(arg) + 1}", "release"):
                     e.update(place=0, pin=False)
                 if self.do("Убрать из очереди", "remove"):
                     del entries[arg]
@@ -278,10 +280,11 @@ class Panel:
                     self.after = back
             self.link("‹ Состав", "people." + scope)
 
-    def completion(self, q, p, staff):
+    def completion(self, q, p, staff, active, slots):
         e = q["entries"][p]
         if not e.get("done"):
             if self.do("✅ Отметить сдачу" if staff else "✅ Сдал", "done"):
+                e["done_slot"] = slots[active.index(p)]
                 e["done"] = int(self.next_id())
                 e["until"] = "" if staff else (self.now + timedelta(seconds=UNDO_SECONDS)).isoformat()
                 for w in q["swaps"].values():
@@ -295,6 +298,7 @@ class Panel:
         elif staff or e["until"] >= self.now.isoformat():
             if self.do("↩️ Отменить сдачу", f"undo{e['done']}"):
                 del e["done"]
+                e.pop("done_slot", None)
                 if not staff:
                     for w in q["swaps"].values():
                         if w["status"] == "used" and w.get("ended") == p and all(

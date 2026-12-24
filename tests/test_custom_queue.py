@@ -216,3 +216,42 @@ def test_shuffle_requires_fresh_confirmation(tmp_path, monkeypatch):
             await db.close()
 
     asyncio.run(run())
+
+
+def test_pin_moves_only_for_completions_ahead(tmp_path):
+    async def run():
+        db = await group(tmp_path / "slots.db")
+        h = Harness()
+
+        async def act(code, value=None):
+            return await custom.screen(db, h.bot, 101, code, value)
+
+        try:
+            await act("home~new", "Защита")
+            await act("q.q1~show")
+            await act("add.q1~g0")
+            await act("person.q1.3~pin", "3")
+            await act("person.q1.4~done")
+            assert "📌" in (await act("q.q1"))["lines"][3]
+            await act("person.q1.1~done")
+            assert "📌" in (await act("q.q1"))["lines"][2]
+            await act("person.q1.2~move", "1")
+            entries = (await db.custom_state())["queues"]["q1"]["entries"]
+            assert entries["2"]["place"] == 2
+            await act("person.q1.1~undo" + str(entries["1"]["done"]))
+            assert "📌" in (await act("q.q1"))["lines"][3]
+        finally:
+            await db.close()
+    asyncio.run(run())
+
+
+def test_legacy_pin_after_four_completions_with_swap():
+    from ranking import custom_order
+    entries = {str(i): dict(score=0) for i in range(1, 15)}
+    entries["10"].update(place=10, pin=True)
+    for i, person in enumerate(["1", "2", "3", "14"], 1):
+        entries[person]["done"] = i
+    q = dict(entries=entries, swaps={"1": dict(a="4", b="14", status="used")})
+    order, done = custom_order(q, entries, {p: (0, "") for p in entries})
+    assert order.index("10") == 5
+    assert done == ["1", "2", "3", "14"]
